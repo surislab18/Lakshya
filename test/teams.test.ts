@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { DEFAULT_PERSONAS, DEVOPS_PERSONAS, MARKETING_PERSONAS } from "../src/server/default-personas";
+import { DEFAULT_PERSONAS, DEVOPS_PERSONAS, MARKETING_PERSONAS, SHORTS_PERSONAS } from "../src/server/default-personas";
 
 const servers: { proc: Bun.Subprocess; dir: string }[] = [];
 afterAll(() => {
@@ -146,6 +146,14 @@ test("a new team can start from the marketing template, and resets back to it", 
   const ops = await s.call("/api/teams/devops/personas");
   expect(ops.map((p: any) => p.id)).toEqual(DEVOPS_PERSONAS.map((p) => p.id));
   expect(ops.filter((p: any) => p.entry).map((p: any) => p.id)).toEqual(["devops-lead"]);
+
+  const shorts = await s.call("/api/teams", "POST", { name: "Shorts", template: "shorts" });
+  expect(shorts).toMatchObject({ id: "shorts", template: "shorts" });
+  const sh = await s.call("/api/teams/shorts/personas");
+  expect(sh.map((p: any) => p.id)).toEqual(SHORTS_PERSONAS.map((p) => p.id));
+  expect(sh.filter((p: any) => p.entry).map((p: any) => p.id)).toEqual(["shorts-producer"]);
+  // Shorts are coded motion graphics: nobody on the team gets the generation script.
+  expect(sh.flatMap((p: any) => p.skills.map((k: any) => k.id)).filter((id: string) => id.endsWith("-generation"))).toEqual([]);
 
   expect((await s.call("/api/teams", "POST", { name: "Sales", template: "sales" })).error).toContain("No team template");
 

@@ -27,7 +27,7 @@ Type a request in the bar at the bottom. The Product Manager picks it up, writes
 Run several projects side by side, each with its own team. Pick a team, or create one, from the switcher next to the product name.
 
 - **Own folder.** Each team works in its own folder: by default `<workspace root>/<team>`, changeable in the team's settings.
-- **Own personas.** A new team starts from a template (Engineering, Marketing or DevOps) or a copy of another team's personas. Editing one team's personas never changes another's.
+- **Own personas.** A new team starts from a template (Engineering, Marketing, DevOps or Video Shorts) or a copy of another team's personas. Editing one team's personas never changes another's.
 - **Isolated.** Agents only see and message their own team. A persona id like `sde` means that team's engineer; another team's agents and tasks don't exist for them.
 - **One place for you.** The request bar, sidebar, Tasks and Personas all show the current team. A red count on the switcher tells you when another team is waiting on you.
 
@@ -47,6 +47,14 @@ With both set, OpenAI is used unless `LAKSHYA_MEDIA_PROVIDER=gemini`. The Video 
 ### DevOps team
 
 The DevOps template has a **DevOps Lead** (takes your request, writes `docs/ops-plan.md`, delegates and reviews), a **Platform Engineer** (Terraform/OpenTofu, Kubernetes, Helm, Docker), a **CI/CD Engineer** (pipelines and releases), a **Site Reliability Engineer** (monitoring, alerts, SLOs, runbooks) and a **Security Engineer** (reviews and scanning). They work from infrastructure as code and validate with plans and dry runs. Anything that would change a shared or production environment comes to you first as a **Needs you** question with the exact command and its plan; the agents use whatever cloud and cluster credentials their shell has, so give them only what you're comfortable with.
+
+### Video Shorts team
+
+The Video Shorts template tells history and myth as animated infographic stories: vertical video for TikTok, Instagram Reels and YouTube Shorts. It uses no video or image generation models and needs no media API key. The motion graphics are code (three.js, PixiJS, GSAP, SVG) rendered frame by frame in a headless browser and encoded with ffmpeg.
+
+A **Shorts Producer** takes your request, writes `docs/shorts-brief.md`, delegates and reviews. A **Story Researcher** writes a sourced fact file and marks what is established, traditional or disputed. A **Scriptwriter** writes the hook and a beat-by-beat storyboard (maps, timelines, family trees, counters). A **Motion Designer** builds each short as a seekable web animation in `shorts/<slug>/`. A **Shorts Editor** renders it to a 1080x1920 MP4 with Playwright and ffmpeg and checks every beat. A **Social Packager** writes the title, caption, hashtags and sources per platform. The team never posts anything: you get upload-ready files and a `post.md` per short under `assets/shorts/`.
+
+The agents install Playwright's Chromium in the team folder on first render. Audio is whatever narration or music you put in the team folder; without any, the video gets a silent track.
 
 ## Run with Docker Compose
 
@@ -135,7 +143,7 @@ Use **WSL2**. Inside it Lakshya runs exactly as on Linux: real terminals for the
    Open a new terminal afterwards so the new commands are on your `PATH`.
 3. **Clone and run inside the Linux filesystem**, in your Linux home, not under `/mnt/c`:
    ```sh
-   cd ~ && git clone https://github.com/sunderbharath85/Lakshya.git && cd Lakshya
+   cd ~ && git clone https://github.com/surislab18/Lakshya.git && cd Lakshya
    bun install && bun dev
    ```
    Open http://localhost:4777 in your Windows browser. WSL2 forwards `localhost`.
@@ -252,3 +260,7 @@ bun scripts/type.ts <session-id> '\r'
 ```
 
 The UI is React with shadcn/ui on Tailwind v4, bundled by Bun's HTML imports (`bunfig.toml` loads `bun-plugin-tailwind`). Add components with `bunx --bun shadcn@latest add <name>`.
+
+## License
+
+[MIT](LICENSE)
