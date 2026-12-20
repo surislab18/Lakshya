@@ -102,7 +102,7 @@ export function NewTeamDialog({ s, open, onOpenChange, onCreated }: { s: LiveSta
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <form
-          className="grid gap-5"
+          className="grid min-w-0 gap-5"
           onSubmit={(e) => {
             e.preventDefault();
             if (name.trim()) create();
@@ -125,16 +125,16 @@ export function NewTeamDialog({ s, open, onOpenChange, onCreated }: { s: LiveSta
             <Input id="team-folder" className="font-mono text-xs" placeholder={`${s.settings.workspacesRoot}/${slug(name || "team")}`} value={folder} onChange={(e) => setFolder(e.target.value)} />
             <p className="text-xs text-muted-foreground">Where this team's agents work. Leave empty for the default; it's created when the first agent starts.</p>
           </div>
-          <div className="grid gap-1.5">
+          <div className="grid min-w-0 gap-1.5">
             <Label className="text-xs font-bold">Personas</Label>
             <Select value={personas} onValueChange={setPersonas}>
-              <SelectTrigger className="w-full">
+              <SelectTrigger className="w-full min-w-0">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 {TEAM_TEMPLATES.map((t) => (
                   <SelectItem key={t.id} value={`template:${t.id}`}>
-                    {t.label}
+                    <span className="truncate">{t.label}</span>
                   </SelectItem>
                 ))}
                 {s.teams.map((t) => (
