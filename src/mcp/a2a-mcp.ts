@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Stdio MCP server that gives a coding agent (Claude Code, Codex, OpenCode) its A2A tools.
 // Each agent session runs its own copy, identified to the portal by a per-session bearer token.
-import type { A2AMessage, A2ATask, Persona } from "../shared/types";
+import type { A2AMessage, A2ATask, FactoryConfig, Gate, Persona, Station, WorkItem } from "../shared/types";
 import { textOf } from "../shared/types";
 
 const argv = process.argv.slice(2);
@@ -54,15 +54,48 @@ const indent = (s: string, n = 4) =>
     .map((l) => " ".repeat(n) + l)
     .join("\n");
 
+function fmtItem(i: WorkItem, gates: Gate[] = [], full = false) {
+  const facts = [
+    i.kind,
+    i.owner && `owner ${i.owner}`,
+    i.passes && `sent back by Check ${i.passes}x`,
+    i.waiting && `WAITING for a person at gate ${i.waiting}`,
+    i.hardToUndo && `hard to undo: ${i.hardToUndo}`,
+  ].filter(Boolean);
+  const lines = [`${i.id} [${i.place}] "${i.title}" (${facts.join(" · ")})`];
+  if (!full) return lines.join("\n");
+  if (i.summary) lines.push(`  summary:\n${indent(i.summary, 4)}`);
+  if (i.decisions.length) {
+    lines.push("  decisions settled:");
+    for (const d of i.decisions) {
+      lines.push(`  - [${d.station}] ${d.choice} (instead of ${d.alternative})${d.why ? `: ${d.why}` : ""} by ${d.by}${d.overruled ? `\n    OVERRULED by a person: ${d.overruled.note}` : ""}`);
+    }
+  }
+  if (gates.length) {
+    lines.push("  gates:");
+    for (const g of gates) lines.push(`  - ${g.id} ${g.kind} [${g.status}] ${g.title}${g.note ? `: ${g.note}` : ""}`);
+  }
+  if (i.review) lines.push(`  review page:\n${indent(i.review, 4)}`);
+  lines.push("  history:");
+  for (const e of i.events) lines.push(`  - ${e.from ? `${e.from} → ` : ""}${e.to} by ${e.by}${e.note ? `:\n${indent(e.note, 6)}` : ""}`);
+  return lines.join("\n");
+}
+
 // ---------- tools ----------
+
+type Me = { persona: Persona; factory: FactoryConfig | null; stations: Station[] };
 
 type Tool = {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  when?: (p: Persona) => boolean;
+  when?: (me: Me) => boolean;
   run: (args: any) => Promise<string>;
 };
+
+const inFactory = (me: Me) => !!me.factory;
+const worksLearn = (me: Me) => me.stations.includes("learn");
+const PLACES = ["find", "triage", "spec", "build", "check", "ship", "watch", "done", "dropped"];
 
 const str = (description: string) => ({ type: "string", description });
 
@@ -198,7 +231,7 @@ const TOOLS: Tool[] = [
     name: "spawn_agent",
     description: "Start a new session of a persona (e.g. a second sde for parallel work). Returns its session id; address tasks to that id.",
     inputSchema: { type: "object", properties: { persona: str("Persona id") }, required: ["persona"] },
-    when: (p) => p.canSpawn,
+    when: (me) => me.persona.canSpawn,
     async run(a) {
       const s = await call<any>("/api/agent/spawn", { method: "POST", body: JSON.stringify({ persona: a.persona }) });
       return `Started session ${s.id} (${s.runtime}). Send it work with send_message to="${s.id}".`;
@@ -208,20 +241,164 @@ const TOOLS: Tool[] = [
     name: "stop_agent",
     description: "Stop a session that is no longer needed. Its unfinished tasks are marked failed.",
     inputSchema: { type: "object", properties: { session_id: str("Session id") }, required: ["session_id"] },
-    when: (p) => p.canSpawn,
+    when: (me) => me.persona.canSpawn,
     async run(a) {
       const r = await call<{ stopped: boolean }>("/api/agent/stop", { method: "POST", body: JSON.stringify({ session: a.session_id }) });
       return r.stopped ? `Stopping ${a.session_id}.` : `${a.session_id} was not running.`;
+    },
+  },
+
+  // ----- software factory -----
+  {
+    name: "create_item",
+    description: "Put new work on the factory board. It goes straight to Triage. One item = one change that can ship on its own.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        title: str("Short, concrete title, e.g. \"CSV export on the orders page\"."),
+        summary: str("What and why, in the requester's words where you have them, with hints at how to tell it works."),
+        kind: { type: "string", enum: ["feature", "bug", "chore", "follow-up"] },
+      },
+      required: ["title", "summary"],
+    },
+    when: inFactory,
+    async run(a) {
+      const i = await call<WorkItem>("/api/agent/items", { method: "POST", body: JSON.stringify({ title: a.title, summary: a.summary, kind: a.kind }) });
+      return `Created ${i.id} at ${i.place}: "${i.title}".`;
+    },
+  },
+  {
+    name: "list_items",
+    description: "List the factory board: open work items with their place, owner and whether they wait on a person. Filter by place to see one station, or done/dropped.",
+    inputSchema: { type: "object", properties: { place: { type: "string", enum: PLACES } } },
+    when: inFactory,
+    async run(a) {
+      const items = await call<WorkItem[]>(`/api/agent/items${a.place ? `?place=${a.place}` : ""}`);
+      return items.length ? items.map((i) => fmtItem(i)).join("\n") : "No items.";
+    },
+  },
+  {
+    name: "get_item",
+    description: "Everything on a work item: summary, settled decisions (and any a person overruled), gates, the review page and the full history of notes between stations.",
+    inputSchema: { type: "object", properties: { item_id: str("Work item id, e.g. wi_ab12cd34ef") }, required: ["item_id"] },
+    when: inFactory,
+    async run(a) {
+      const { item, gates } = await call<{ item: WorkItem; gates: Gate[] }>(`/api/agent/items/${a.item_id}`);
+      return fmtItem(item, gates, true);
+    },
+  },
+  {
+    name: "move_item",
+    description:
+      "Finish your station's work on an item and send it on. The portal hands it to the next station and closes your task. Moving into Build passes the GO gate and Check → Ship passes the Ship gate; whether a person must approve depends on the autonomy level. Check → Build counts a failed pass.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        item_id: str("Work item id"),
+        to: { type: "string", enum: PLACES.filter((p) => p !== "find"), description: "Where it goes next. Your task message lists the allowed places." },
+        note: str("For the next station: what you did, where it is (files, branch, worktree), how to verify, what it needs to know."),
+        hard_to_undo: str("If anything about this change is hard to undo (persisted data, a public interface, security behaviour), say what. It makes the Ship gate stop for a person."),
+      },
+      required: ["item_id", "to", "note"],
+    },
+    when: inFactory,
+    async run(a) {
+      const { item, gate } = await call<{ item: WorkItem; gate?: Gate }>(`/api/agent/items/${a.item_id}/move`, {
+        method: "POST",
+        body: JSON.stringify({ to: a.to, note: a.note, hardToUndo: a.hard_to_undo }),
+      });
+      if (gate?.status === "open") return `${item.id} stopped at the ${gate.kind} gate (${gate.id}) for a person. Your part is done; the item moves on when they decide.`;
+      return `${item.id} is now at ${item.place}${gate ? ` (the ${gate.kind} gate was settled by the factory)` : ""}.${item.owner ? ` ${item.owner} has it.` : ""}`;
+    },
+  },
+  {
+    name: "log_decision",
+    description: "Record a choice you settled yourself because a later change could undo it: the choice, the alternative you didn't take, and why. It shows on the item and the review page; a person may overrule it.",
+    inputSchema: {
+      type: "object",
+      properties: { item_id: str("Work item id"), choice: str("What you chose"), alternative: str("The main alternative you didn't take"), why: str("Why, in a sentence") },
+      required: ["item_id", "choice", "alternative"],
+    },
+    when: inFactory,
+    async run(a) {
+      await call(`/api/agent/items/${a.item_id}/decisions`, { method: "POST", body: JSON.stringify({ choice: a.choice, alternative: a.alternative, why: a.why }) });
+      return `Logged on ${a.item_id}: ${a.choice} (instead of ${a.alternative}).`;
+    },
+  },
+  {
+    name: "submit_review",
+    description:
+      "Write (or rewrite) the item's review page, the verifiable output a person reads at the Ship gate: what changed and why; choices and alternatives; each check, its command and result; what was not run and why. Required before Check can move an item to Ship.",
+    inputSchema: { type: "object", properties: { item_id: str("Work item id"), review: str("The review page, in Markdown.") }, required: ["item_id", "review"] },
+    when: inFactory,
+    async run(a) {
+      await call(`/api/agent/items/${a.item_id}/review`, { method: "POST", body: JSON.stringify({ review: a.review }) });
+      return `Review page saved on ${a.item_id}.`;
+    },
+  },
+  {
+    name: "request_gate",
+    description:
+      "Stop for a person. Only two reasons qualify: kind=undo for a choice that is hard to undo (persisted data or a schema, a public interface, security behaviour, deleting something, spending money), or kind=blocked for something only a person has (credentials, access, a call that is truly theirs). Reversible choices: settle them and log_decision instead. Returns a task id: wait_for_task on it for the answer.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["undo", "blocked"] },
+        question: str("What you need decided, with enough context to decide without opening anything else."),
+        item_id: str("The work item this is about, if any."),
+        title: str("Short headline for the person's queue."),
+        recommendation: str("What you'd do and why."),
+        options: { type: "array", items: { type: "string" }, description: "The choices, if it is a choice." },
+        hard_to_undo: str("For kind=undo: what exactly is hard to undo."),
+      },
+      required: ["kind", "question"],
+    },
+    when: inFactory,
+    async run(a) {
+      const g = await call<Gate>("/api/agent/gates", {
+        method: "POST",
+        body: JSON.stringify({ kind: a.kind, question: a.question, itemId: a.item_id, title: a.title, recommendation: a.recommendation, options: a.options, hardToUndo: a.hard_to_undo }),
+      });
+      return g.status === "open" ? `Gate ${g.id} is with a person. Wait for the answer with wait_for_task task_id=${g.taskId}.` : `Gate ${g.id} was settled by the factory: ${g.note ?? g.status}.`;
+    },
+  },
+  {
+    name: "list_corrections",
+    description: "Learn station: read the corrections people made since the last round (sent back at a gate, overruled a decision, said a gate wasn't worth asking, moved an item back). Reading them marks them read.",
+    inputSchema: { type: "object", properties: {} },
+    when: worksLearn,
+    async run() {
+      const list = await call<{ id: string; kind: string; persona?: string; station?: string; text: string }[]>("/api/agent/corrections", { method: "POST" });
+      return list.length ? list.map((c) => `${c.id} [${c.kind}]${c.persona ? ` persona ${c.persona}` : ""}${c.station ? ` at ${c.station}` : ""}: ${c.text}`).join("\n") : "No new corrections.";
+    },
+  },
+  {
+    name: "propose_rule",
+    description: "Learn station: propose one rule for a persona, drawn from corrections. A person approves it before it is added to that persona's rules.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        persona: str("Persona id the rule is for"),
+        rule: str("One short sentence, in the imperative"),
+        why: str("The pattern behind it"),
+        correction_ids: { type: "array", items: { type: "string" }, description: "Corrections this comes from" },
+      },
+      required: ["persona", "rule", "why"],
+    },
+    when: worksLearn,
+    async run(a) {
+      const g = await call<Gate>("/api/agent/rules", { method: "POST", body: JSON.stringify({ persona: a.persona, rule: a.rule, why: a.why, corrections: a.correction_ids }) });
+      return `Proposed as gate ${g.id}; a person will approve or send it back (task ${g.taskId}).`;
     },
   },
 ];
 
 // ---------- MCP stdio protocol ----------
 
-let me: { persona: Persona } | null = null;
-async function persona() {
-  if (!me) me = await call<{ persona: Persona }>("/api/agent/me").catch(() => null);
-  return me?.persona;
+let me: Me | null = null;
+async function whoAmI() {
+  if (!me) me = await call<Me>("/api/agent/me").catch(() => null);
+  return me;
 }
 
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\n");
@@ -241,9 +418,9 @@ async function handle(msg: any) {
     case "ping":
       return reply({});
     case "tools/list": {
-      const p = await persona();
+      const m = await whoAmI();
       return reply({
-        tools: TOOLS.filter((t) => !t.when || (p && t.when(p))).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+        tools: TOOLS.filter((t) => !t.when || (m && t.when(m))).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
       });
     }
     case "tools/call": {

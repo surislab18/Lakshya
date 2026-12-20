@@ -113,3 +113,61 @@
     animation: none;
   }
 }
+
+/* ---- software factory ---- */
+
+/* The conveyor: dashes run toward Ship while any station is working an item. */
+@keyframes belt {
+  to {
+    background-position-x: 24px;
+  }
+}
+.factory-belt {
+  background-image: repeating-linear-gradient(90deg, color-mix(in oklab, var(--foreground) 26%, transparent) 0 12px, transparent 12px 24px);
+  background-size: 24px 100%;
+}
+.factory-belt[data-running="true"] {
+  animation: belt 0.9s linear infinite;
+}
+
+/* A gate with an item waiting on a person. */
+@keyframes gate-glow {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 2px color-mix(in oklab, var(--destructive) 55%, transparent));
+  }
+  50% {
+    filter: drop-shadow(0 0 12px var(--destructive));
+  }
+}
+.animate-gate-glow {
+  animation: gate-glow 2.4s ease-in-out infinite;
+}
+
+/* Level 5, dark factory: the floor's lights go down. What waits on a person stays lit. */
+.factory-floor .dimmable {
+  transition: filter 1.2s ease;
+}
+.factory-floor[data-dark="true"] .dimmable {
+  filter: brightness(0.32) saturate(0);
+}
+.factory-floor[data-dark="true"]:hover .dimmable,
+.factory-floor[data-dark="true"]:focus-within .dimmable {
+  filter: brightness(0.75) saturate(0.5);
+}
+
+/* The autonomy gauge's needle settles with a little overshoot, like a pressure gauge. */
+.gauge-needle {
+  transition: transform 700ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .factory-belt[data-running="true"],
+  .animate-gate-glow {
+    animation: none;
+  }
+  .gauge-needle,
+  .factory-floor .dimmable {
+    transition: none;
+  }
+}

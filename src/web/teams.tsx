@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, Plus, Settings2 } from "lucide-react";
-import { TEAM_TEMPLATES, type Team } from "../shared/types";
+import { AUTONOMY_LEVELS, STATIONS, TEAM_TEMPLATES, type AutonomyLevel, type FactoryConfig, type Persona, type Station, type Team } from "../shared/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
@@ -142,7 +144,10 @@ export function NewTeamDialog({ s, open, onOpenChange, onCreated }: { s: LiveSta
                 ))}
               </SelectContent>
             </Select>
-            <p className="text-xs text-muted-foreground">The new team gets its own copy. Edits in one team never change another.</p>
+            <p className="text-xs text-muted-foreground">
+              The new team gets its own copy. Edits in one team never change another.
+              {personas === "template:factory" && " It runs as a software factory at autonomy level 4: work moves down a line of stations and stops for you at the gates."}
+            </p>
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
@@ -159,14 +164,127 @@ export function NewTeamDialog({ s, open, onOpenChange, onCreated }: { s: LiveSta
   );
 }
 
+/** Who works each station when a team turns the factory on: the factory template's personas, else the engineering team's (as the server guesses). */
+function guessStations(personas: Persona[]): Partial<Record<Station, string>> {
+  const ids = new Set(personas.map((p) => p.id));
+  const pick = (...candidates: string[]) => candidates.find((c) => ids.has(c));
+  const guess: Record<Station, string | undefined> = {
+    find: pick("scout", "product-manager"),
+    triage: pick("triager", "product-manager"),
+    spec: pick("spec-writer", "product-manager"),
+    build: pick("builder", "sde"),
+    check: pick("checker", "qa-engineer"),
+    ship: pick("shipper", "project-manager"),
+    watch: pick("watcher", "qa-engineer"),
+    learn: pick("learner", "project-manager"),
+  };
+  return Object.fromEntries(Object.entries(guess).filter(([, v]) => v)) as Partial<Record<Station, string>>;
+}
+
+const UNMANNED = "__unmanned";
+
+/** Factory settings: the autonomy level, the churn limit, the goal, and who works each station. */
+function FactoryFields({ cfg, setCfg, personas }: { cfg: FactoryConfig; setCfg: (c: FactoryConfig) => void; personas: Persona[] }) {
+  return (
+    <div className="grid gap-4 border-l-2 border-foreground pl-4">
+      <div className="grid gap-4 sm:grid-cols-[1fr_auto]">
+        <div className="grid gap-1.5">
+          <Label htmlFor="ts-autonomy" className="text-xs font-bold">
+            Autonomy
+          </Label>
+          <Select value={String(cfg.autonomy)} onValueChange={(v) => setCfg({ ...cfg, autonomy: Number(v) as AutonomyLevel })}>
+            <SelectTrigger id="ts-autonomy" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {AUTONOMY_LEVELS.filter((l) => l.level >= 3).map((l) => (
+                <SelectItem key={l.level} value={String(l.level)}>
+                  {l.level} · {l.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">{AUTONOMY_LEVELS.find((l) => l.level === cfg.autonomy)?.you}</p>
+        </div>
+        <div className="grid content-start gap-1.5">
+          <Label htmlFor="ts-passes" className="text-xs font-bold">
+            Round trips before churn
+          </Label>
+          <Input
+            id="ts-passes"
+            type="number"
+            min={1}
+            max={10}
+            className="w-24"
+            value={cfg.maxPasses}
+            onChange={(e) => setCfg({ ...cfg, maxPasses: Math.round(Number(e.target.value)) })}
+          />
+          <p className="max-w-44 text-xs text-muted-foreground">Check to Build and back, before it stops for you.</p>
+        </div>
+      </div>
+      <div className="grid gap-1.5">
+        <Label htmlFor="ts-goal" className="text-xs font-bold">
+          Goal
+        </Label>
+        <Textarea id="ts-goal" rows={2} placeholder="What the factory is for. Every station sees it." value={cfg.goal ?? ""} onChange={(e) => setCfg({ ...cfg, goal: e.target.value })} />
+      </div>
+      <fieldset className="grid gap-2">
+        <legend className="mb-1.5 text-xs font-bold">Who works each station</legend>
+        <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+          {STATIONS.map((st) => (
+            <div key={st.id} className="grid grid-cols-[1.75rem_1fr] items-center gap-x-2">
+              <span className="text-lg font-bold leading-none tabular-nums" aria-hidden>
+                {st.n}
+              </span>
+              <Select
+                value={cfg.stations[st.id] ?? UNMANNED}
+                onValueChange={(v) => {
+                  const stations = { ...cfg.stations };
+                  if (v === UNMANNED) delete stations[st.id];
+                  else stations[st.id] = v;
+                  setCfg({ ...cfg, stations });
+                }}
+              >
+                <SelectTrigger className="w-full" aria-label={`${st.label} (${st.machine}): who works it`}>
+                  <span className="mr-auto flex min-w-0 items-baseline gap-2">
+                    <span className="shrink-0 font-bold">{st.label}</span>
+                    <span className="truncate text-muted-foreground">
+                      <SelectValue />
+                    </span>
+                  </span>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={UNMANNED}>Unmanned</SelectItem>
+                  {personas.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">An unmanned station holds items until you move them.</p>
+      </fieldset>
+    </div>
+  );
+}
+
 export function TeamSettingsDialog({ s, team, open, onOpenChange, onDeleted }: { s: LiveState; team: Team; open: boolean; onOpenChange: (v: boolean) => void; onDeleted: () => void }) {
   const [name, setName] = useState(team.name);
   const [folder, setFolder] = useState(team.workspaceDir);
   const [error, setError] = useState<string | null>(null);
+  const personas = s.personas.filter((p) => p.teamId === team.id);
+  const fresh = (): FactoryConfig => team.factory ?? { autonomy: 4, maxPasses: 3, stations: guessStations(personas) };
+  const [factoryOn, setFactoryOn] = useState(!!team.factory);
+  const [cfg, setCfg] = useState<FactoryConfig>(fresh);
   useEffect(() => {
     if (open) {
       setName(team.name);
       setFolder(team.workspaceDir);
+      setFactoryOn(!!team.factory);
+      setCfg(fresh());
       setError(null);
     }
   }, [open, team.id]);
@@ -174,8 +292,10 @@ export function TeamSettingsDialog({ s, team, open, onOpenChange, onDeleted }: {
 
   const save = async () => {
     setError(null);
+    // An object turns the factory on or changes it; null turns it off (its items and gates stay).
+    const factory = factoryOn ? { ...cfg, goal: cfg.goal?.trim() ?? "" } : team.factory ? null : undefined;
     try {
-      await api(`/api/teams/${team.id}`, "PUT", { name, workspaceDir: folder });
+      await api(`/api/teams/${team.id}`, "PUT", { name, workspaceDir: folder, factory });
       onOpenChange(false);
     } catch (e) {
       setError((e as Error).message);
@@ -194,7 +314,7 @@ export function TeamSettingsDialog({ s, team, open, onOpenChange, onDeleted }: {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
         <form
           className="grid gap-5"
           onSubmit={(e) => {
@@ -217,6 +337,19 @@ export function TeamSettingsDialog({ s, team, open, onOpenChange, onDeleted }: {
               Folder
             </Label>
             <Input id="ts-folder" className="font-mono text-xs" value={folder} onChange={(e) => setFolder(e.target.value)} />
+          </div>
+          <div className="grid gap-3">
+            <div className="flex items-start justify-between gap-4">
+              <div className="grid gap-0.5">
+                <Label htmlFor="ts-factory" className="text-xs font-bold">
+                  Run as a software factory
+                </Label>
+                <p className="text-xs text-muted-foreground">Work items move down a line of stations, and you are asked only at the gates.</p>
+              </div>
+              <Switch id="ts-factory" checked={factoryOn} onCheckedChange={setFactoryOn} />
+            </div>
+            {factoryOn && <FactoryFields cfg={cfg} setCfg={setCfg} personas={personas} />}
+            {!factoryOn && team.factory && <p className="text-xs text-muted-foreground">Turning it off keeps the items and gates. Turn it back on to pick up where it stopped.</p>}
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
           <DialogFooter className="sm:justify-between">

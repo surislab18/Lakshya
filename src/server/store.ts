@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import type { A2AMessage, A2ATask, Persona, SessionInfo, Settings, Team, TeamTemplate } from "../shared/types";
+import type { A2AMessage, A2ATask, Correction, Gate, Persona, SessionInfo, Settings, Team, TeamTemplate, WorkItem } from "../shared/types";
 import { TEMPLATE_PERSONAS } from "./default-personas";
 
 export const ROOT = resolve(import.meta.dir, "../..");
@@ -26,6 +26,12 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS messages_recipient ON messages (recipient, read_at);
 CREATE INDEX IF NOT EXISTS messages_task ON messages (task_id);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS gates (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS corrections (id TEXT PRIMARY KEY, team_id TEXT NOT NULL, data TEXT NOT NULL, created_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS items_team ON items (team_id);
+CREATE INDEX IF NOT EXISTS gates_team ON gates (team_id);
+CREATE INDEX IF NOT EXISTS corrections_team ON corrections (team_id);
 `);
 migrate();
 
@@ -91,6 +97,7 @@ export function deleteTeam(id: string) {
       delTask.run(t);
       delMsgs.run(t);
     }
+    for (const table of ["items", "gates", "corrections"]) db.query(`DELETE FROM ${table} WHERE team_id = ?`).run(id);
     db.query("DELETE FROM teams WHERE id = ?").run(id);
   })();
 }
@@ -220,6 +227,54 @@ export function recentMessages(limit = 400): A2AMessage[] {
     .all(limit)
     .map((r) => JSON.parse(r.data))
     .reverse();
+}
+
+// ---------- factory: work items, gates, corrections ----------
+
+export function saveItem(i: WorkItem) {
+  db.query("INSERT OR REPLACE INTO items (id, team_id, data, updated_at) VALUES (?, ?, ?, ?)").run(i.id, i.teamId, JSON.stringify(i), i.updatedAt);
+}
+
+export function getItem(id: string): WorkItem | undefined {
+  const r = db.query<{ data: string }, [string]>("SELECT data FROM items WHERE id = ?").get(id);
+  return r ? JSON.parse(r.data) : undefined;
+}
+
+/** Newest first; one team's items, or every team's. */
+export function listItems(teamId?: string): WorkItem[] {
+  const rows = teamId
+    ? db.query<{ data: string }, [string]>("SELECT data FROM items WHERE team_id = ? ORDER BY updated_at DESC").all(teamId)
+    : db.query<{ data: string }, []>("SELECT data FROM items ORDER BY updated_at DESC").all();
+  return rows.map((r) => JSON.parse(r.data));
+}
+
+export function saveGate(g: Gate) {
+  db.query("INSERT OR REPLACE INTO gates (id, team_id, data, created_at) VALUES (?, ?, ?, ?)").run(g.id, g.teamId, JSON.stringify(g), g.createdAt);
+}
+
+export function getGate(id: string): Gate | undefined {
+  const r = db.query<{ data: string }, [string]>("SELECT data FROM gates WHERE id = ?").get(id);
+  return r ? JSON.parse(r.data) : undefined;
+}
+
+/** Newest first. */
+export function listGates(teamId?: string): Gate[] {
+  const rows = teamId
+    ? db.query<{ data: string }, [string]>("SELECT data FROM gates WHERE team_id = ? ORDER BY created_at DESC").all(teamId)
+    : db.query<{ data: string }, []>("SELECT data FROM gates ORDER BY created_at DESC").all();
+  return rows.map((r) => JSON.parse(r.data));
+}
+
+export function saveCorrection(c: Correction) {
+  db.query("INSERT OR REPLACE INTO corrections (id, team_id, data, created_at) VALUES (?, ?, ?, ?)").run(c.id, c.teamId, JSON.stringify(c), c.at);
+}
+
+/** Newest first. */
+export function listCorrections(teamId?: string): Correction[] {
+  const rows = teamId
+    ? db.query<{ data: string }, [string]>("SELECT data FROM corrections WHERE team_id = ? ORDER BY created_at DESC").all(teamId)
+    : db.query<{ data: string }, []>("SELECT data FROM corrections ORDER BY created_at DESC").all();
+  return rows.map((r) => JSON.parse(r.data));
 }
 
 // ---------- settings ----------

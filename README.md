@@ -27,7 +27,7 @@ Type a request in the bar at the bottom. The Product Manager picks it up, writes
 Run several projects side by side, each with its own team. Pick a team, or create one, from the switcher next to the product name.
 
 - **Own folder.** Each team works in its own folder: by default `<workspace root>/<team>`, changeable in the team's settings.
-- **Own personas.** A new team starts from a template (Engineering, Marketing, DevOps or Video Shorts) or a copy of another team's personas. Editing one team's personas never changes another's.
+- **Own personas.** A new team starts from a template (Engineering, Marketing, DevOps, Video Shorts or Software Factory) or a copy of another team's personas. Editing one team's personas never changes another's.
 - **Isolated.** Agents only see and message their own team. A persona id like `sde` means that team's engineer; another team's agents and tasks don't exist for them.
 - **One place for you.** The request bar, sidebar, Tasks and Personas all show the current team. A red count on the switcher tells you when another team is waiting on you.
 
@@ -55,6 +55,39 @@ The Video Shorts template tells history and myth as animated infographic stories
 A **Shorts Producer** takes your request, writes `docs/shorts-brief.md`, delegates and reviews. A **Story Researcher** writes a sourced fact file and marks what is established, traditional or disputed. A **Scriptwriter** writes the hook and a beat-by-beat storyboard (maps, timelines, family trees, counters). A **Motion Designer** builds each short as a seekable web animation in `shorts/<slug>/`. A **Shorts Editor** renders it to a 1080x1920 MP4 with Playwright and ffmpeg and checks every beat. A **Social Packager** writes the title, caption, hashtags and sources per platform. The team never posts anything: you get upload-ready files and a `post.md` per short under `assets/shorts/`.
 
 The agents install Playwright's Chromium in the team folder on first render. Audio is whatever narration or music you put in the team folder; without any, the video gets a silent track.
+
+### Software Factory team
+
+After [Kiro's software factory](https://kiro.dev/blog/software-factory-human-attention/): work items move down a line of stations, and you are asked only at the gates. Type a request and the Scout splits it into small items; the portal does the rest.
+
+| Station | Persona | Does |
+| --- | --- | --- |
+| Find | Scout | Files items from your requests and repo scans |
+| Triage | Triager | Reproduces bugs, drops duplicates, settles the problem |
+| Spec | Spec Writer | Writes `docs/specs/<item>.md` with testable criteria |
+| Build | Builder | Implements in a worktree on `factory/<item>`, with tests |
+| Check | Checker | Runs the bar and each criterion, writes the review page |
+| Ship | Shipper | Merges to main, runs tests and release steps |
+| Watch | Watcher | Verifies in place, files follow-ups |
+| Learn | Learner | Turns your corrections into proposed rules |
+
+**The portal is the conveyor.** When an item reaches a station it opens an A2A task to that station's persona, and moves on when the persona hands it over. Agents don't route work to each other.
+
+**Gates** are where you come in: GO before Build, sign-off at Ship, a hard-to-undo change (migrations, public API changes, deleting data), Churn when an item fails Check too many times, Blocked when an agent can't go on, and Learn when a rule is proposed. Reversible design choices are settled by the agents and logged with the alternative and why, so you can overrule one later.
+
+The team's **autonomy level** decides which gates need you (after Dan Shapiro's levels):
+
+| Level | You |
+| --- | --- |
+| 3 | Approve specs and every change |
+| 4 | Approve specs; only hard-to-undo changes stop at Ship |
+| 5 | Dark factory: only hard-to-undo changes stop for you |
+
+Hard-to-undo changes always stop, at every level.
+
+The **Factory** view has the board, the gates queue and attention meters: how much moves without you, what waits on you, how long it waits, and whether each ask was worth it. **Learn** reads your corrections and proposes rules for the personas; nothing changes until you approve.
+
+Any existing team can turn the factory on in its team settings, mapping each station to one of its own personas.
 
 ## Run with Docker Compose
 

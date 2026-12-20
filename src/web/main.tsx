@@ -1,8 +1,8 @@
 import "@xterm/xterm/css/xterm.css";
 import { createRoot } from "react-dom/client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, LayoutGrid, ListChecks, PanelLeft, Plus, Settings2, Square, Users } from "lucide-react";
-import type { Activity, Persona, SessionInfo, Team } from "../shared/types";
+import { ArrowUp, Factory, LayoutGrid, ListChecks, PanelLeft, Plus, Settings2, Square, Users } from "lucide-react";
+import type { Persona, SessionInfo, Team } from "../shared/types";
 import { APP_NAME } from "../shared/brand";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -26,24 +26,10 @@ import { PersonaEditor } from "./personas";
 import { TasksPanel } from "./tasks";
 import { ACTIVITY, forTeam, isOpen, needsUser, shortId, shortOf, useNames, type Names } from "./names";
 import { NewTeamDialog, TeamSettingsDialog, TeamSwitcher } from "./teams";
+import { FactoryView, ItemDrawer } from "./factory";
+import { Mark } from "./mark";
 
 // ---------- small pieces ----------
-
-/** Status square: outline idle, filled working, red needs you. */
-function Mark({ activity, className }: { activity: Activity | "none"; className?: string }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "inline-block size-2 shrink-0 shadow-[inset_0_0_0_1.5px_currentColor]",
-        activity === "working" && "animate-beat bg-current",
-        activity === "attention" && "bg-destructive text-destructive",
-        (activity === "starting" || activity === "exited" || activity === "none") && "opacity-40",
-        className,
-      )}
-    />
-  );
-}
 
 /** Lakshya: an arrow in the target's eye, the only thing the archer sees. */
 export function Logo({ className }: { className?: string }) {
@@ -178,6 +164,8 @@ function Header(p: {
   current?: SessionInfo;
   wall: boolean;
   setWall: (v: boolean) => void;
+  /** The team runs as a software factory: show the Factory toggle. */
+  factory?: { shown: boolean; toggle: () => void };
   openTasks: () => void;
   openPersonas: () => void;
   sidebarOpen: boolean;
@@ -188,6 +176,9 @@ function Header(p: {
   const asks = s.tasks.filter(needsUser).length;
   const open = s.tasks.filter(isOpen).length;
   const running = s.sessions.filter((x) => x.activity !== "exited").length;
+  const gates = s.gates.filter((g) => g.status === "open").length;
+  const onLine = s.items.filter((i) => i.place !== "done" && i.place !== "dropped").length;
+  const factoryShown = !!p.factory?.shown;
 
   const setYolo = (v: boolean) => {
     if (v && !confirm("New agents will run commands and edit files without asking. Agents already running keep their mode. Turn on YOLO?")) return;
@@ -210,7 +201,9 @@ function Header(p: {
         <span className="hidden text-muted-foreground/50 sm:inline" aria-hidden>
           /
         </span>
-        {p.wall ? (
+        {factoryShown ? (
+          <span className="truncate font-bold">Factory</span>
+        ) : p.wall ? (
           <span className="truncate font-bold">All sessions</span>
         ) : current && persona ? (
           <>
@@ -230,7 +223,7 @@ function Header(p: {
       {!s.connected && <span className="text-sm text-destructive">Reconnecting</span>}
       {s.settings.yoloAll && <span className="hidden text-xs font-bold text-destructive sm:inline">YOLO</span>}
 
-      {!p.wall && current && current.activity !== "exited" && (
+      {!factoryShown && !p.wall && current && current.activity !== "exited" && (
         <Tooltip>
           <TooltipTrigger asChild>
             <Button variant="ghost" size="icon" aria-label={`Stop ${shortId(current.id)}`} onClick={() => api(`/api/sessions/${current.id}`, "DELETE")}>
@@ -243,12 +236,32 @@ function Header(p: {
       {running > 1 && (
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant={p.wall ? "secondary" : "ghost"} size="icon" className="hidden sm:inline-flex" aria-label="Show all sessions" aria-pressed={p.wall} onClick={() => p.setWall(!p.wall)}>
+            <Button
+              variant={p.wall && !factoryShown ? "secondary" : "ghost"}
+              size="icon"
+              className="hidden sm:inline-flex"
+              aria-label="Show all sessions"
+              aria-pressed={p.wall && !factoryShown}
+              onClick={() => p.setWall(factoryShown || !p.wall)}
+            >
               <LayoutGrid />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>{p.wall ? "Show one session" : `Show all ${running} sessions`}</TooltipContent>
+          <TooltipContent>{p.wall && !factoryShown ? "Show one session" : `Show all ${running} sessions`}</TooltipContent>
         </Tooltip>
+      )}
+      {p.factory && (
+        <Button
+          variant={factoryShown ? "secondary" : "outline"}
+          className="font-bold"
+          aria-pressed={factoryShown}
+          aria-label={`Factory${gates ? `, ${gates} waiting on you` : ""}`}
+          onClick={p.factory.toggle}
+        >
+          <Factory />
+          <span className="hidden sm:inline">Factory</span>
+          {gates > 0 ? <span className="bg-destructive px-1.5 text-xs text-destructive-foreground">{gates}</span> : <span className="text-xs font-normal text-muted-foreground">{onLine}</span>}
+        </Button>
       )}
       <Button variant="outline" className="font-bold" onClick={p.openTasks}>
         <ListChecks />
@@ -521,6 +534,9 @@ const EMPTY: LiveState = {
   sessions: [],
   tasks: [],
   messages: [],
+  items: [],
+  gates: [],
+  corrections: [],
   settings: { workspacesRoot: "", yoloAll: false, autopilot: true, nudgeAfterSec: 90 },
   runtimes: [],
   connected: false,
@@ -528,6 +544,16 @@ const EMPTY: LiveState = {
 
 /** The team you last looked at, remembered per browser. */
 const TEAM_KEY = "lakshya.team";
+/** Factory board or terminals, remembered per team. A factory team opens on its board the first time. */
+type View = "factory" | "sessions";
+const viewKey = (team: string) => `lakshya.view.${team}`;
+function savedView(team: string): View {
+  try {
+    return localStorage.getItem(viewKey(team)) === "sessions" ? "sessions" : "factory";
+  } catch {
+    return "factory";
+  }
+}
 function savedTeam() {
   try {
     return localStorage.getItem(TEAM_KEY) ?? "main";
@@ -557,6 +583,8 @@ function App() {
   const [newTeamOpen, setNewTeamOpen] = useState(false);
   const [teamSettingsOpen, setTeamSettingsOpen] = useState(false);
   const [openTask, setOpenTask] = useState<string | null>(null);
+  const [openItem, setOpenItem] = useState<string | null>(null);
+  const [views, setViews] = useState<Record<string, View>>({});
   const follow = useRef(true);
 
   // Follow the team's newest session until the user picks one.
@@ -567,10 +595,29 @@ function App() {
 
   if (!live || !team) return <p className="p-6 text-lg text-muted-foreground">Connecting to {APP_NAME}</p>;
 
+  const view = views[team.id] ?? savedView(team.id);
+  const showFactory = !!team.factory && view === "factory";
+  const setView = (v: View) => {
+    setViews((x) => ({ ...x, [team.id]: v }));
+    try {
+      localStorage.setItem(viewKey(team.id), v);
+    } catch {}
+  };
   const pick = (id: string) => {
     follow.current = false;
     setSelectedRaw(id);
     setWall(false);
+    setView("sessions");
+  };
+  // One flyout at a time: the item drawer and the Tasks flyout hand over to each other.
+  const showTask = (id: string) => {
+    setOpenItem(null);
+    setOpenTask(id);
+    setTasksOpen(true);
+  };
+  const showItem = (id: string) => {
+    setTasksOpen(false);
+    setOpenItem(id);
   };
   const switchTeam = (id: string) => {
     setTeamId(id);
@@ -582,6 +629,7 @@ function App() {
     setSelectedRaw(first);
     setWall(false);
     setOpenTask(null);
+    setOpenItem(null);
   };
   const current = selected && names.session.get(selected)?.teamId === team.id ? names.session.get(selected) : undefined;
 
@@ -596,13 +644,21 @@ function App() {
             switcher={<TeamSwitcher s={all} team={team} onPick={switchTeam} onNew={() => setNewTeamOpen(true)} onSettings={() => setTeamSettingsOpen(true)} />}
             current={current}
             wall={wall}
-            setWall={setWall}
+            setWall={(v) => {
+              setWall(v);
+              if (v) setView("sessions");
+            }}
+            factory={team.factory ? { shown: showFactory, toggle: () => setView(showFactory ? "sessions" : "factory") } : undefined}
             openTasks={() => setTasksOpen(true)}
             openPersonas={() => setPersonasOpen(true)}
             sidebarOpen={sidebarOpen}
             toggleSidebar={toggleSidebar}
           />
-          <SessionArea s={s} team={team} current={current} wall={wall} onPick={pick} />
+          {showFactory ? (
+            <FactoryView s={s} team={team} names={names} onOpenItem={showItem} onOpenSettings={() => setTeamSettingsOpen(true)} />
+          ) : (
+            <SessionArea s={s} team={team} current={current} wall={wall} onPick={pick} />
+          )}
           <RequestBar key={team.id} s={s} team={team} />
         </main>
       </div>
@@ -613,7 +669,7 @@ function App() {
             <SheetTitle className="text-xl font-bold">{team.name} tasks</SheetTitle>
             <SheetDescription>Every A2A task between you and this team's agents, newest first.</SheetDescription>
           </SheetHeader>
-          <TasksPanel key={team.id} s={s} names={names} openTask={openTask} setOpenTask={setOpenTask} />
+          <TasksPanel key={team.id} s={s} names={names} openTask={openTask} setOpenTask={setOpenTask} onOpenItem={showItem} />
         </SheetContent>
       </Sheet>
 
@@ -626,6 +682,8 @@ function App() {
           <PersonaEditor key={team.id} s={s} team={team.id} />
         </SheetContent>
       </Sheet>
+
+      <ItemDrawer s={s} names={names} itemId={openItem} onClose={() => setOpenItem(null)} onOpenTask={showTask} />
 
       <NewTeamDialog s={all} open={newTeamOpen} onOpenChange={setNewTeamOpen} onCreated={(t) => switchTeam(t.id)} />
       <TeamSettingsDialog s={all} team={team} open={teamSettingsOpen} onOpenChange={setTeamSettingsOpen} onDeleted={() => switchTeam("main")} />

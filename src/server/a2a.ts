@@ -6,8 +6,14 @@ import { canTalk } from "./prompt";
 import { getSession, notify, onSessionExit, runningSessions, spawnSession } from "./sessions";
 import { getPersona, getTask, getTeam, listPersonas, listTasks, MAIN_TEAM, markRead, newId, saveMessage, saveTask, unreadFor } from "./store";
 
-/** Who is calling: the human at the portal, an outside A2A client, or one of our agent sessions. */
-export type Sender = { kind: "user" } | { kind: "external" } | { kind: "session"; id: string; persona: Persona };
+/**
+ * Who is calling: the human at the portal, an outside A2A client, one of our agent sessions, or the
+ * software factory's line, which hands work items to the persona at each station.
+ */
+export type Sender = { kind: "user" } | { kind: "external" } | { kind: "factory" } | { kind: "session"; id: string; persona: Persona };
+
+/** Recipients that are not agent sessions: nothing is typed into a terminal for them. */
+const NOT_SESSIONS = new Set(["user", "external", "factory"]);
 
 export class A2AError extends Error {
   constructor(
@@ -50,6 +56,7 @@ function titleOf(text: string) {
 function label(key: string) {
   if (key === "user") return "the user";
   if (key === "external") return "an external A2A client";
+  if (key === "factory") return "the factory";
   const s = getSession(key);
   const p = s && getPersona(s.teamId, s.personaId);
   return p ? `${p.name} (${key})` : key;
@@ -76,7 +83,7 @@ function makeMessage(task: A2ATask, from: string, to: string, role: "user" | "ag
 /** Store a message and tell its recipient about it. */
 function deliver(task: A2ATask, message: A2AMessage, recipient: string, notice: string) {
   saveMessage(message, recipient);
-  if (recipient !== "user" && recipient !== "external") {
+  if (!NOT_SESSIONS.has(recipient)) {
     notify(recipient, `[A2A] ${notice} Task ${task.id}: "${task.metadata.title}". Call check_inbox.`);
   }
 }
@@ -95,7 +102,7 @@ async function resolveExecutor(
   team: string,
 ): Promise<{ sessionId: string; persona: Persona | null }> {
   if (to === "user") {
-    if (sender.kind !== "session") throw new A2AError(ERR.invalidParams, "Only agents can open tasks with the user");
+    if (sender.kind !== "session" && sender.kind !== "factory") throw new A2AError(ERR.invalidParams, "Only agents can open tasks with the user");
     return { sessionId: "user", persona: null };
   }
   const session = lookupSession(to, team);
@@ -132,6 +139,8 @@ export interface SendParams {
   taskId?: string;
   contextId?: string;
   newSession?: boolean;
+  /** Factory links: the gate or work item this task carries. */
+  meta?: { gate?: string; item?: string };
 }
 
 export async function sendMessage(sender: Sender, p: SendParams): Promise<A2ATask> {
@@ -196,9 +205,11 @@ export async function sendMessage(sender: Sender, p: SendParams): Promise<A2ATas
       toPersona: persona?.id ?? "user",
       createdAt: now,
       updatedAt: now,
+      ...(p.meta?.gate ? { gate: p.meta.gate } : {}),
+      ...(p.meta?.item ? { item: p.meta.item } : {}),
     },
   };
-  if (sender.kind !== "session") currentContext.set(`${me}@${team}`, task.contextId);
+  if (sender.kind !== "session" && sender.kind !== "factory") currentContext.set(`${me}@${team}`, task.contextId);
   saveTask(task);
   const msg = makeMessage(task, me, sessionId, "user", p.parts);
   deliver(task, msg, sessionId, `New task from ${label(me)}.`);
@@ -229,6 +240,20 @@ export function updateTask(sender: Sender, taskId: string, state: TaskState, tex
   }
   publish(task, msg);
   return task;
+}
+
+/**
+ * Complete a task on the portal's own authority, as its executor's last word. The factory uses it when a
+ * station moves its work item on: moving the item is the station's report.
+ */
+export function closeTask(taskId: string, text: string) {
+  const task = getTask(taskId, false);
+  if (!task || TERMINAL_STATES.includes(task.status.state)) return;
+  const msg = makeMessage(task, task.metadata.to, task.metadata.from, "agent", [{ kind: "text", text }]);
+  task.artifacts = [...(task.artifacts ?? []), { artifactId: newId("art"), name: "result", parts: [{ kind: "text", text }] }];
+  setState(task, "completed", msg);
+  deliver(task, msg, task.metadata.from, `${label(task.metadata.to)} completed.`);
+  publish(task, msg);
 }
 
 export function cancelTask(sender: Sender, taskId: string): A2ATask {

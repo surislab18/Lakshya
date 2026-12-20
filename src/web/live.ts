@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { A2AMessage, A2ATask, Persona, ServerEvent, SessionInfo, Settings, Team } from "../shared/types";
+import type { A2AMessage, A2ATask, Correction, Gate, Persona, ServerEvent, SessionInfo, Settings, Team, WorkItem } from "../shared/types";
 
 export interface RuntimeInfo {
   id: string;
@@ -13,6 +13,12 @@ export interface LiveState {
   sessions: SessionInfo[];
   tasks: A2ATask[];
   messages: A2AMessage[];
+  /** Software factory work items, newest change first. */
+  items: WorkItem[];
+  /** Factory gates, newest first. */
+  gates: Gate[];
+  /** Corrections people made, newest first. Learn reads them. */
+  corrections: Correction[];
   settings: Settings;
   runtimes: RuntimeInfo[];
   connected: boolean;
@@ -38,6 +44,12 @@ function apply(s: LiveState, e: ServerEvent): LiveState {
       return { ...s, tasks: upsert(s.tasks, e.task).sort((a, b) => b.metadata.updatedAt - a.metadata.updatedAt) };
     case "message":
       return { ...s, messages: [...s.messages.slice(-599), e.message] };
+    case "item":
+      return { ...s, items: upsert(s.items, e.item).sort((a, b) => b.updatedAt - a.updatedAt) };
+    case "gate":
+      return { ...s, gates: upsert(s.gates, e.gate).sort((a, b) => b.createdAt - a.createdAt) };
+    case "correction":
+      return { ...s, corrections: upsert(s.corrections, e.correction).sort((a, b) => b.at - a.at) };
     case "settings":
       return { ...s, settings: e.settings };
     default:
@@ -55,7 +67,7 @@ export function useLive(): LiveState | null {
     const connect = async () => {
       try {
         const snap = await fetch(apiUrl("/api/state")).then((r) => r.json());
-        setState({ ...snap, connected: true });
+        setState({ items: [], gates: [], corrections: [], ...snap, connected: true });
       } catch {
         retry = setTimeout(connect, 1500);
         return;

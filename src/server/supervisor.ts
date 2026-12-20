@@ -1,5 +1,6 @@
 import { TERMINAL_STATES } from "../shared/types";
 import { autopilotNote } from "./a2a";
+import { hasOpenGate } from "./factory";
 import { notify, runningSessions } from "./sessions";
 import { getSettings, listTasks, unreadFor } from "./store";
 
@@ -26,6 +27,9 @@ export function sweep(now = Date.now()) {
       notify(s.id, `[A2A] You have ${unread.length} unread message${unread.length > 1 ? "s" : ""}. Call check_inbox.`);
       continue;
     }
+
+    // Waiting on a person at a factory gate is not stalling.
+    if (hasOpenGate(s.id)) continue;
 
     const owed = open.find((t) => t.metadata.to === s.id && (t.status.state === "submitted" || t.status.state === "working"));
     if (!owed) continue;

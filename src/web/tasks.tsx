@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { api, timeAgo, type LiveState } from "./live";
 import { isOpen, needsUser, STATE, type Names } from "./names";
+import { GateCard } from "./factory";
 
 function StateLabel({ state }: { state: string }) {
   const red = state === "input-required" || state === "failed" || state === "rejected";
@@ -20,7 +21,7 @@ function StateLabel({ state }: { state: string }) {
   );
 }
 
-function TaskDetail({ id, s, names, onBack }: { id: string; s: LiveState; names: Names; onBack: () => void }) {
+function TaskDetail({ id, s, names, onBack, onOpenItem }: { id: string; s: LiveState; names: Names; onBack: () => void; onOpenItem?: (id: string) => void }) {
   const [task, setTask] = useState<A2ATask | null>(null);
   const [reply, setReply] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +34,9 @@ function TaskDetail({ id, s, names, onBack }: { id: string; s: LiveState; names:
 
   const t = { ...task, ...(live ?? {}), history: task.history };
   const toUser = t.metadata.to === "user";
+  // A task carrying a factory gate is decided as the gate, so the item it holds moves on.
+  const gate = t.metadata.gate ? s.gates.find((g) => g.id === t.metadata.gate) : undefined;
+  const itemId = t.metadata.item && s.items.some((i) => i.id === t.metadata.item) ? t.metadata.item : undefined;
   const send = async () => {
     setError(null);
     try {
@@ -62,6 +66,11 @@ function TaskDetail({ id, s, names, onBack }: { id: string; s: LiveState; names:
         <dt className="text-muted-foreground">Context</dt>
         <dd className="break-all">{t.contextId}</dd>
       </dl>
+      {itemId && onOpenItem && (
+        <Button variant="outline" size="sm" className="self-start font-bold" onClick={() => onOpenItem(itemId)}>
+          Open work item
+        </Button>
+      )}
       <ol>
         {(t.history ?? []).map((m) => (
           <li key={m.messageId} className="border-t py-3">
@@ -80,7 +89,9 @@ function TaskDetail({ id, s, names, onBack }: { id: string; s: LiveState; names:
           <pre className="whitespace-pre-wrap break-words bg-muted p-3 font-mono text-xs">{textOf(a.parts)}</pre>
         </section>
       ))}
-      {isOpen(t) && (
+      {gate ? (
+        <GateCard gate={gate} s={s} names={names} onOpenItem={onOpenItem} className="border-t-2 border-t-foreground" />
+      ) : isOpen(t) && (
         <form
           className="grid gap-2 border-t-2 border-foreground pt-2"
           onSubmit={(e) => {
@@ -109,11 +120,24 @@ function TaskDetail({ id, s, names, onBack }: { id: string; s: LiveState; names:
   );
 }
 
-export function TasksPanel({ s, names, openTask, setOpenTask }: { s: LiveState; names: Names; openTask: string | null; setOpenTask: (id: string | null) => void }) {
+export function TasksPanel({
+  s,
+  names,
+  openTask,
+  setOpenTask,
+  onOpenItem,
+}: {
+  s: LiveState;
+  names: Names;
+  openTask: string | null;
+  setOpenTask: (id: string | null) => void;
+  /** Opens a factory work item's drawer. */
+  onOpenItem?: (id: string) => void;
+}) {
   const mine = s.tasks.filter(needsUser);
   const open = s.tasks.filter(isOpen);
   const [filter, setFilter] = useState<"you" | "open" | "all">(mine.length ? "you" : open.length ? "open" : "all");
-  if (openTask) return <TaskDetail id={openTask} s={s} names={names} onBack={() => setOpenTask(null)} />;
+  if (openTask) return <TaskDetail id={openTask} s={s} names={names} onBack={() => setOpenTask(null)} onOpenItem={onOpenItem} />;
 
   const list = filter === "you" ? mine : filter === "open" ? open : s.tasks;
   const filters = [

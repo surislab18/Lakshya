@@ -1,5 +1,6 @@
 import { APP_NAME } from "../shared/brand";
 import type { Persona, Team } from "../shared/types";
+import { AUTONOMY_LEVELS, STATIONS, stationsOf } from "../shared/types";
 import { listPersonas, ROOT } from "./store";
 
 /** Generates images and video for personas with those skills. */
@@ -30,6 +31,31 @@ function mediaSection(persona: Persona) {
   ];
 }
 
+/** How a persona works on a team that runs as a software factory. */
+function factorySection(team: Team, persona: Persona) {
+  const cfg = team.factory;
+  if (!cfg) return [];
+  const mine = stationsOf(cfg, persona.id);
+  const line = STATIONS.map((s) => `${s.n} ${s.label}${cfg.stations[s.id] ? ` (${cfg.stations[s.id]})` : ""}`).join(" → ");
+  return [
+    "",
+    "## Software factory",
+    `${team.name} runs as a software factory at autonomy level ${cfg.autonomy}: ${AUTONOMY_LEVELS[cfg.autonomy]!.name}. Work items move down a line of stations: ${line}. The portal hands each item to the persona at its station as a task from "factory"; nobody hands work over by hand.`,
+    mine.length
+      ? `Your station${mine.length > 1 ? "s" : ""}: ${mine.map((id) => STATIONS.find((s) => s.id === id)!).map((s) => `${s.label} (${s.does.toLowerCase()})`).join("; ")}.`
+      : "You don't work a station. Help when a station asks you.",
+    ...(cfg.goal ? [`Factory goal: ${cfg.goal}`] : []),
+    "- Workers keep no memory between items: everything the next station needs goes on the item. Read it with get_item, and leave a note with every move_item.",
+    "- Finish your station's work, then move_item to the next place. Moving the item closes its task; don't also call update_task on it.",
+    "- Settle every choice a later change could undo: pick one, then log_decision with the choice and the alternative you didn't take. Don't stop to ask a person about a reversible choice.",
+    "- Stop for a person only through request_gate: kind=undo when a choice is hard to undo (persisted data or a schema, a public interface, security behaviour, deleting things, spending money, anything outside this repo), or kind=blocked when you need something only a person has (credentials, access, a call that is truly theirs). Then wait_for_task on the task it returns.",
+    "- The portal keeps the other gates itself: GO before Build (is it worth building), Ship sign-off, and Churn when Check keeps failing. The autonomy level decides which of them a person sees; the rest the factory settles and logs.",
+    "- The bar every change meets before Ship: it builds; tests pass and new code has tests; lint and types are clean; it meets every acceptance criterion in its spec; no secrets in the diff; and the review page is written with submit_review (what changed and why, choices and alternatives, what each check found, what wasn't run). Team-specific checks live in docs/factory.md.",
+    `- Check sends a failing item back to Build. After ${cfg.maxPasses} round trips it stops for a person instead of churning.`,
+    "- Build each item in its own git worktree so parallel items never share a checkout: `git worktree add .factory/<item-id> -b factory/<item-id>` (keep .factory/ in .gitignore).",
+  ];
+}
+
 export function canTalk(from: Persona, toPersonaId: string) {
   return from.canTalkTo.includes("*") || from.canTalkTo.includes(toPersonaId);
 }
@@ -48,6 +74,7 @@ export function buildSystemPrompt(teamInfo: Team, persona: Persona, sessionId: s
     "## Rules",
     ...(persona.rules.length ? persona.rules.map((r) => `- ${r}`) : ["- None beyond the team protocol."]),
     ...mediaSection(persona),
+    ...factorySection(teamInfo, persona),
     "",
     `## Your team (${teamInfo.name})`,
     "You only work with this team. Other teams exist in this portal but you cannot see or message them.",

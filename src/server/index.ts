@@ -1,11 +1,30 @@
 import { APP_NAME } from "../shared/brand";
 import index from "../web/index.html";
 import { join, resolve } from "node:path";
-import type { A2ATask, Persona, TaskState, Team, TeamTemplate } from "../shared/types";
-import { TEAM_TEMPLATES, TERMINAL_STATES } from "../shared/types";
+import type { A2ATask, FactoryConfig, GateVerdict, ItemPlace, Persona, TaskState, Team, TeamTemplate } from "../shared/types";
+import { stationsOf, TEAM_TEMPLATES, TERMINAL_STATES } from "../shared/types";
 import { A2AError, assertVisible, cancelTask, ERR, failTasksOfStoppedSessions, markUserRead, readInbox, sendMessage, updateTask, waitForTask, type Sender } from "./a2a";
 import { EVENTS_TOPIC, onEvent, setPublisher, termTopic, emit } from "./bus";
 import { canTalk } from "./prompt";
+import {
+  agentItem,
+  agentItems,
+  cleanFactory,
+  createItem,
+  decideGate,
+  DEFAULT_FACTORY,
+  logDecision,
+  moveItem,
+  overruleDecision,
+  proposeRule,
+  rateGate,
+  redispatch,
+  requestGate,
+  runLearn,
+  submitReview,
+  takeCorrections,
+  teamFactoryState,
+} from "./factory";
 import { runtimeAvailability, splitArgs } from "./runtimes";
 import { startSupervisor } from "./supervisor";
 import {
@@ -26,6 +45,7 @@ import {
   deletePersona,
   deleteTeam,
   getPersona,
+  getGate,
   getSettings,
   getTask,
   getTeam,
@@ -323,7 +343,8 @@ const serveOn = (hostname: string) =>
     "/api/agent/me": (req) =>
       guard(() => {
         const me = requireAgent(req);
-        return json({ sessionId: me.id, persona: me.persona });
+        const factory = getTeam(me.persona.teamId)?.factory ?? null;
+        return json({ sessionId: me.id, persona: me.persona, factory, stations: stationsOf(factory ?? undefined, me.persona.id) });
       }),
     "/api/agent/directory": (req) => guard(() => json(directory(requireAgent(req)))),
     "/api/agent/inbox": {
@@ -381,6 +402,100 @@ const serveOn = (hostname: string) =>
         }),
     },
 
+    // ----- software factory, for agents (bearer token) -----
+    "/api/agent/items": {
+      GET: (req) =>
+        guard(() => {
+          const me = requireAgent(req);
+          return json(agentItems(me, new URL(req.url).searchParams.get("place") ?? undefined));
+        }),
+      POST: (req) =>
+        guard(async () => {
+          const me = requireAgent(req);
+          const body = (await req.json()) as { title?: string; summary?: string; kind?: string };
+          return json(await createItem(me, me.persona.teamId, body), 201);
+        }),
+    },
+    "/api/agent/items/:id": (req) => guard(() => json(agentItem(requireAgent(req), req.params.id))),
+    "/api/agent/items/:id/move": {
+      POST: (req) =>
+        guard(async () => {
+          const me = requireAgent(req);
+          const body = (await req.json()) as { to: ItemPlace; note?: string; hardToUndo?: string };
+          return json(await moveItem(me, req.params.id, body.to, body.note ?? "", { hardToUndo: body.hardToUndo }));
+        }),
+    },
+    "/api/agent/items/:id/decisions": {
+      POST: (req) =>
+        guard(async () => {
+          const me = requireAgent(req);
+          return json(logDecision(me, req.params.id, (await req.json()) as { choice?: string; alternative?: string; why?: string }));
+        }),
+    },
+    "/api/agent/items/:id/review": {
+      POST: (req) =>
+        guard(async () => {
+          const me = requireAgent(req);
+          const { review } = (await req.json()) as { review: string };
+          return json(submitReview(me, req.params.id, review));
+        }),
+    },
+    "/api/agent/gates": {
+      POST: (req) =>
+        guard(async () => {
+          const me = requireAgent(req);
+          return json(await requestGate(me, (await req.json()) as Parameters<typeof requestGate>[1]), 201);
+        }),
+    },
+    "/api/agent/corrections": { POST: (req) => guard(() => json(takeCorrections(requireAgent(req)))) },
+    "/api/agent/rules": {
+      POST: (req) =>
+        guard(async () => {
+          const me = requireAgent(req);
+          return json(await proposeRule(me, (await req.json()) as Parameters<typeof proposeRule>[1]), 201);
+        }),
+    },
+
+    // ----- software factory, for the web UI -----
+    "/api/teams/:team/items": {
+      POST: (req) =>
+        guard(async () => {
+          teamOr404(req.params.team);
+          const body = (await req.json()) as { title?: string; summary?: string; kind?: string };
+          return json(await createItem({ kind: "user" }, req.params.team, body), 201);
+        }),
+    },
+    "/api/teams/:team/learn": { POST: (req) => guard(async () => json((await runLearn(teamOr404(req.params.team).id, true)) ?? null)) },
+    "/api/items/:id/move": {
+      POST: (req) =>
+        guard(async () => {
+          const body = (await req.json()) as { to: ItemPlace; note?: string; hardToUndo?: string };
+          return json(await moveItem({ kind: "user" }, req.params.id, body.to, body.note ?? "", { hardToUndo: body.hardToUndo }));
+        }),
+    },
+    "/api/items/:id/redispatch": { POST: (req) => guard(async () => json(await redispatch(req.params.id))) },
+    "/api/items/:id/decisions/:decision/overrule": {
+      POST: (req) =>
+        guard(async () => {
+          const body = (await req.json()) as { note?: string; shouldHaveAsked?: boolean };
+          return json(await overruleDecision(req.params.id, req.params.decision, body.note ?? "", !!body.shouldHaveAsked));
+        }),
+    },
+    "/api/gates/:id/decide": {
+      POST: (req) =>
+        guard(async () => {
+          const body = (await req.json()) as { verdict: GateVerdict; note?: string };
+          return json(await decideGate(req.params.id, body.verdict, body.note ?? ""));
+        }),
+    },
+    "/api/gates/:id/worth": {
+      POST: (req) =>
+        guard(async () => {
+          const { worthIt } = (await req.json()) as { worthIt: boolean };
+          return json(rateGate(req.params.id, !!worthIt));
+        }),
+    },
+
     // ----- API used by the web UI -----
     "/api/state": () =>
       json({
@@ -391,6 +506,7 @@ const serveOn = (hostname: string) =>
         messages: recentMessages(),
         settings: getSettings(),
         runtimes: runtimeAvailability(),
+        ...teamFactoryState(),
       }),
     "/api/runtimes": () => json(runtimeAvailability()),
 
@@ -410,6 +526,12 @@ const serveOn = (hostname: string) =>
           const team: Team = { id, name, workspaceDir: resolve(body.workspaceDir?.trim() || join(WORKSPACES_ROOT, id)), createdAt: Date.now(), template };
           saveTeam(team);
           seedPersonas(id, source ?? template);
+          // A factory team, or a copy of one, runs as a factory from the start.
+          const sourceFactory = body.copyFrom ? getTeam(body.copyFrom)?.factory : undefined;
+          if (sourceFactory || template === "factory") {
+            team.factory = cleanFactory(id, sourceFactory ?? DEFAULT_FACTORY);
+            saveTeam(team);
+          }
           emitTeams();
           emitPersonas();
           return json(team, 201);
@@ -419,12 +541,15 @@ const serveOn = (hostname: string) =>
       PUT: (req) =>
         guard(async () => {
           const team = teamOr404(req.params.team);
-          const body = (await req.json()) as { name?: string; workspaceDir?: string };
+          const body = (await req.json()) as { name?: string; workspaceDir?: string; factory?: Partial<FactoryConfig> | null };
           const next: Team = {
             ...team,
             name: body.name?.trim() || team.name,
             workspaceDir: body.workspaceDir?.trim() ? resolve(body.workspaceDir.trim()) : team.workspaceDir,
           };
+          // factory: null turns it off (items and gates stay); an object turns it on or changes it.
+          if (body.factory === null) delete next.factory;
+          else if (body.factory) next.factory = cleanFactory(team.id, body.factory, team.factory);
           saveTeam(next);
           emitTeams();
           return json(next);
@@ -517,6 +642,12 @@ const serveOn = (hostname: string) =>
           const { text, state } = (await req.json()) as { text: string; state?: TaskState };
           const task = getTask(req.params.id, false);
           if (!task) return fail("No such task", 404);
+          // A gate is decided as a gate, so the item it holds moves on.
+          const gate = task.metadata.gate ? getGate(task.metadata.gate) : undefined;
+          if (gate?.status === "open") {
+            if (gate.kind !== "undo" && gate.kind !== "blocked") return fail("This is a factory gate: approve it, send it back or drop it from the gate itself.");
+            return json(await decideGate(gate.id, "answer", text));
+          }
           // The user answers tasks assigned to them, and sends follow-ups on tasks they opened.
           if (task.metadata.to === "user") return json(updateTask({ kind: "user" }, task.id, state ?? "completed", text));
           return json(await sendMessage({ kind: "user" }, { taskId: task.id, parts: [{ kind: "text", text }] }));

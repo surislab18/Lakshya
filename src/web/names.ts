@@ -14,6 +14,7 @@ export function useNames(s: LiveState) {
       if (key === "user") return "You";
       if (key === "external") return "External client";
       if (key === "autopilot") return "Autopilot";
+      if (key === "factory") return "Factory";
       return session.has(key) ? shortId(key) : key;
     };
     const personaOfSession = (id: string) => {
@@ -33,6 +34,9 @@ export function forTeam(s: LiveState, team: string): LiveState {
     personas: s.personas.filter((p) => p.teamId === team),
     sessions: s.sessions.filter((x) => x.teamId === team),
     tasks: s.tasks.filter((t) => t.metadata.team === team),
+    items: s.items.filter((i) => i.teamId === team),
+    gates: s.gates.filter((g) => g.teamId === team),
+    corrections: s.corrections.filter((c) => c.teamId === team),
   };
 }
 
@@ -62,7 +66,8 @@ export const isOpen = (t: A2ATask) => !TERMINAL_STATES.includes(t.status.state);
 
 export function needsUser(t: A2ATask) {
   if (!isOpen(t)) return false;
-  return t.metadata.to === "user" || (t.metadata.from === "user" && t.status.state === "input-required");
+  // A task the user or the factory opened that stopped for input is waiting on a person too.
+  return t.metadata.to === "user" || ((t.metadata.from === "user" || t.metadata.from === "factory") && t.status.state === "input-required");
 }
 
 /** How many things in a team are waiting on a person: questions, stuck tasks, prompts on screen. */
