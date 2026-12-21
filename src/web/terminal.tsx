@@ -5,13 +5,15 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { api, apiUrl } from "./live";
 
 const THEME = {
-  background: "#121212",
-  foreground: "#e6e6e6",
-  cursor: "#e6e6e6",
-  cursorAccent: "#121212",
-  selectionBackground: "#3a3f4b",
-  black: "#121212",
-  brightBlack: "#6b6b6b",
+  background: "#050403",
+  foreground: "#ede6d6",
+  cursor: "#e7b34a",
+  cursorAccent: "#050403",
+  selectionBackground: "#4d4127",
+  black: "#050403",
+  brightBlack: "#8c8371",
+  white: "#b9b09c",
+  brightWhite: "#ede6d6",
 };
 
 /** live: WebSocket stream. polling: the WebSocket can't get through, so the screen is fetched every second. */
@@ -165,7 +167,7 @@ export function TerminalView({ sessionId, mode }: { sessionId: string; mode: "fo
         <span
           role="status"
           title="The terminal's WebSocket can't connect through this network or proxy, so the screen is fetched over HTTPS instead. Everything still works, a little less smoothly."
-          className="pointer-events-auto absolute top-2 right-3 z-10 bg-secondary px-2 py-0.5 text-xs text-muted-foreground"
+          className="pointer-events-auto absolute top-2 right-3 z-10 rounded-[2px] border border-gold-dim bg-card px-2 py-0.5 font-mono text-[11px] tracking-[0.08em] text-gold"
         >
           {label}
         </span>

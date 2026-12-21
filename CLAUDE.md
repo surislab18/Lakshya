@@ -4,7 +4,7 @@ Portal for a team of coding-agent personas (Claude Code / Codex / OpenCode in re
 
 - `src/server/`: Bun.serve, SQLite store, PTY sessions (`Bun.spawn({ terminal })` plus a headless xterm per agent for screen state), A2A JSON-RPC, autopilot supervisor.
 - `src/mcp/a2a-mcp.ts`: stdio MCP server each agent runs; its tools are how agents speak A2A.
-- `src/web/`: React + shadcn/ui (Tailwind v4 via bun-plugin-tailwind). Dark theme tokens are in `src/web/globals.css`; the `@/` alias points at `src/web/`.
+- `src/web/`: React + shadcn/ui (Tailwind v4 via bun-plugin-tailwind). Theme tokens are in `src/web/globals.css`; the `@/` alias points at `src/web/`. The look ("Dhanush"): near-black ground, bone text, hairlines instead of boxes; gold means moving and is the primary action; red (`destructive`) means only "a person is needed"; grey (`idle`) means idle. Headlines, names and big numbers use the `display` utility (Instrument Serif, one weight: never bold it); small labels use `eyebrow` (mono, uppercase).
 - Teams: each has its own folder and its own copies of the personas (`personas` is keyed by team_id + id). Session ids are `<team>.<persona>-<n>`. Agents are confined to their team: every agent-facing lookup goes through the sender's team (`lookupSession`, `assertVisible` in `a2a.ts`).
 - Software factory (`src/server/factory.ts`, UI in `src/web/factory.tsx`): a team with `factory` set gets a board of work items moved through stations. The server is the conveyor (opens an A2A task from `"factory"` to each station's persona); people are asked only at gates, and `needsPerson()` decides by autonomy level. Hard-to-undo gates always stop for a person.
 - Product name: `src/shared/brand.ts` only.

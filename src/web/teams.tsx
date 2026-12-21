@@ -26,18 +26,18 @@ export function TeamSwitcher({ s, team, onPick, onNew, onSettings }: { s: LiveSt
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" className="h-8 max-w-56 gap-1.5 px-2 font-bold" aria-label={`Team: ${team.name}. Switch team`}>
+        <Button variant="ghost" className="eyebrow h-11 max-w-56 gap-1.5 px-2 text-muted-foreground hover:bg-transparent hover:text-foreground" aria-label={`Team: ${team.name}. Switch team`}>
           <span className="truncate">{team.name}</span>
           {elsewhere > 0 && (
             <span className="bg-destructive px-1.5 text-xs text-destructive-foreground" title={`${elsewhere} waiting on you in other teams`}>
               {elsewhere}
             </span>
           )}
-          <ChevronDown className="opacity-60" />
+          <ChevronDown className="size-3.5" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-72">
-        <DropdownMenuLabel>Teams</DropdownMenuLabel>
+      <DropdownMenuContent align="start" className="w-72 max-w-[calc(100vw-2rem)] border-border bg-card">
+        <DropdownMenuLabel className="eyebrow text-gold">Teams</DropdownMenuLabel>
         {s.teams.map((t) => {
           const running = s.sessions.filter((x) => x.teamId === t.id && x.activity !== "exited").length;
           const waiting = waitingOn(s, t.id);
@@ -45,7 +45,7 @@ export function TeamSwitcher({ s, team, onPick, onNew, onSettings }: { s: LiveSt
             <DropdownMenuItem key={t.id} onSelect={() => onPick(t.id)}>
               <Check className={cn(t.id !== team.id && "invisible")} />
               <span className="min-w-0 flex-1">
-                <span className="block truncate font-bold">{t.name}</span>
+                <span className="display block truncate text-xl leading-tight">{t.name}</span>
                 <span className="block text-xs text-muted-foreground">
                   {running ? `${running} running` : "No agents running"}
                   {waiting > 0 && <span className="text-destructive">, {waiting} waiting on you</span>}
@@ -65,6 +65,11 @@ export function TeamSwitcher({ s, team, onPick, onNew, onSettings }: { s: LiveSt
     </DropdownMenu>
   );
 }
+
+const FIELD = "min-h-11 border-gold-dim bg-card text-base";
+const LABEL = "eyebrow text-muted-foreground";
+const HINT = "text-sm text-muted-foreground";
+const TITLE = "display text-3xl leading-none";
 
 const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "team";
 
@@ -100,7 +105,7 @@ export function NewTeamDialog({ s, open, onOpenChange, onCreated }: { s: LiveSta
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="max-h-[90dvh] max-w-[calc(100vw-1.5rem)] overflow-y-auto border-border bg-background">
         <form
           className="grid min-w-0 gap-5"
           onSubmit={(e) => {
@@ -109,26 +114,26 @@ export function NewTeamDialog({ s, open, onOpenChange, onCreated }: { s: LiveSta
           }}
         >
           <DialogHeader>
-            <DialogTitle>New team</DialogTitle>
-            <DialogDescription>A team works on one project, in its own folder, with its own personas. Agents only see their own team.</DialogDescription>
+            <DialogTitle className={TITLE}>New team</DialogTitle>
+            <DialogDescription className={HINT}>A team works on one project, in its own folder, with its own personas. Agents only see their own team.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-1.5">
-            <Label htmlFor="team-name" className="text-xs font-bold">
+            <Label htmlFor="team-name" className={LABEL}>
               Name
             </Label>
-            <Input id="team-name" autoFocus placeholder="Mobile app" value={name} onChange={(e) => setName(e.target.value)} />
+            <Input id="team-name" className={FIELD} autoFocus placeholder="Mobile app" value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor="team-folder" className="text-xs font-bold">
+            <Label htmlFor="team-folder" className={LABEL}>
               Folder
             </Label>
-            <Input id="team-folder" className="font-mono text-xs" placeholder={`${s.settings.workspacesRoot}/${slug(name || "team")}`} value={folder} onChange={(e) => setFolder(e.target.value)} />
-            <p className="text-xs text-muted-foreground">Where this team's agents work. Leave empty for the default; it's created when the first agent starts.</p>
+            <Input id="team-folder" className={cn(FIELD, "font-mono text-sm")} placeholder={`${s.settings.workspacesRoot}/${slug(name || "team")}`} value={folder} onChange={(e) => setFolder(e.target.value)} />
+            <p className={HINT}>Where this team's agents work. Leave empty for the default; it's created when the first agent starts.</p>
           </div>
           <div className="grid min-w-0 gap-1.5">
-            <Label className="text-xs font-bold">Personas</Label>
+            <Label className={LABEL}>Personas</Label>
             <Select value={personas} onValueChange={setPersonas}>
-              <SelectTrigger className="w-full min-w-0">
+              <SelectTrigger className={cn(FIELD, "w-full min-w-0")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -144,17 +149,17 @@ export function NewTeamDialog({ s, open, onOpenChange, onCreated }: { s: LiveSta
                 ))}
               </SelectContent>
             </Select>
-            <p className="text-xs text-muted-foreground">
+            <p className={HINT}>
               The new team gets its own copy. Edits in one team never change another.
               {personas === "template:factory" && " It runs as a software factory at autonomy level 4: work moves down a line of stations and stops for you at the gates."}
             </p>
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" className="min-h-11 border-foreground bg-transparent px-5 text-foreground" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={busy || !name.trim()}>
+            <Button type="submit" className="min-h-11 px-6 font-semibold" disabled={busy || !name.trim()}>
               Create team
             </Button>
           </DialogFooter>
@@ -185,56 +190,86 @@ const UNMANNED = "__unmanned";
 
 /** Factory settings: the autonomy level, the churn limit, the goal, and who works each station. */
 function FactoryFields({ cfg, setCfg, personas }: { cfg: FactoryConfig; setCfg: (c: FactoryConfig) => void; personas: Persona[] }) {
+  const levels = AUTONOMY_LEVELS.filter((l) => l.level >= 3);
+  const current = levels.find((l) => l.level === cfg.autonomy);
+  const setPasses = (n: number) => setCfg({ ...cfg, maxPasses: Math.min(10, Math.max(1, Math.round(n) || 1)) });
   return (
-    <div className="grid gap-4 border-l-2 border-foreground pl-4">
-      <div className="grid gap-4 sm:grid-cols-[1fr_auto]">
-        <div className="grid gap-1.5">
-          <Label htmlFor="ts-autonomy" className="text-xs font-bold">
-            Autonomy
-          </Label>
-          <Select value={String(cfg.autonomy)} onValueChange={(v) => setCfg({ ...cfg, autonomy: Number(v) as AutonomyLevel })}>
-            <SelectTrigger id="ts-autonomy" className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {AUTONOMY_LEVELS.filter((l) => l.level >= 3).map((l) => (
-                <SelectItem key={l.level} value={String(l.level)}>
-                  {l.level} · {l.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <p className="text-xs text-muted-foreground">{AUTONOMY_LEVELS.find((l) => l.level === cfg.autonomy)?.you}</p>
+    <div className="grid gap-5 border-l border-gold-dim pl-4">
+      <div className="grid gap-3">
+        <p id="ts-autonomy" className={LABEL}>
+          Draw of the bow: autonomy
+        </p>
+        <div className="flex items-center gap-3" role="group" aria-labelledby="ts-autonomy">
+          {levels.map((l) => {
+            const on = l.level === cfg.autonomy;
+            return (
+              <button
+                key={l.level}
+                type="button"
+                aria-pressed={on}
+                aria-label={`Level ${l.level}: ${l.name}`}
+                onClick={() => setCfg({ ...cfg, autonomy: l.level as AutonomyLevel })}
+                className={cn(
+                  "display grid size-14 shrink-0 place-items-center rounded-full border border-gold text-[28px] leading-none",
+                  on ? "bg-gold text-background" : "bg-transparent text-foreground hover:bg-card",
+                )}
+              >
+                {l.level}
+              </button>
+            );
+          })}
+          <span aria-hidden className="h-px min-w-0 flex-1 bg-gold" />
         </div>
-        <div className="grid content-start gap-1.5">
-          <Label htmlFor="ts-passes" className="text-xs font-bold">
-            Round trips before churn
-          </Label>
-          <Input
-            id="ts-passes"
-            type="number"
-            min={1}
-            max={10}
-            className="w-24"
-            value={cfg.maxPasses}
-            onChange={(e) => setCfg({ ...cfg, maxPasses: Math.round(Number(e.target.value)) })}
-          />
-          <p className="max-w-44 text-xs text-muted-foreground">Check to Build and back, before it stops for you.</p>
+        <p className="display text-[26px] italic leading-[1.1]">{current?.name}</p>
+        <p className="text-[15px] leading-normal text-muted-foreground">{current?.you}</p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3 border-t border-border pt-5">
+        <div className="min-w-0 flex-[999_1_200px]">
+          <p id="ts-passes-label" className={cn(LABEL, "mb-1")}>
+            Round trips before it stops
+          </p>
+          <p className="text-[15px] leading-snug text-muted-foreground">How many times Check may send an item back to Build.</p>
+        </div>
+        <div className="flex items-center gap-1" role="group" aria-labelledby="ts-passes-label">
+          <button
+            type="button"
+            aria-label="Fewer round trips"
+            disabled={cfg.maxPasses <= 1}
+            onClick={() => setPasses(cfg.maxPasses - 1)}
+            className="size-11 rounded-sm border border-gold-dim text-[22px] leading-none hover:bg-card disabled:opacity-40"
+          >
+            −
+          </button>
+          <output id="ts-passes" aria-live="polite" className="display min-w-[52px] text-center text-[40px] leading-none">
+            {cfg.maxPasses}
+          </output>
+          <button
+            type="button"
+            aria-label="More round trips"
+            disabled={cfg.maxPasses >= 10}
+            onClick={() => setPasses(cfg.maxPasses + 1)}
+            className="size-11 rounded-sm border border-gold-dim text-[22px] leading-none hover:bg-card disabled:opacity-40"
+          >
+            +
+          </button>
         </div>
       </div>
-      <div className="grid gap-1.5">
-        <Label htmlFor="ts-goal" className="text-xs font-bold">
-          Goal
+
+      <div className="grid gap-2 border-t border-border pt-5">
+        <Label htmlFor="ts-goal" className={LABEL}>
+          The target: goal
         </Label>
-        <Textarea id="ts-goal" rows={2} placeholder="What the factory is for. Every station sees it." value={cfg.goal ?? ""} onChange={(e) => setCfg({ ...cfg, goal: e.target.value })} />
+        <Textarea id="ts-goal" rows={2} className="border-gold-dim bg-card text-base" placeholder="What the factory is for. Every station sees it." value={cfg.goal ?? ""} onChange={(e) => setCfg({ ...cfg, goal: e.target.value })} />
       </div>
-      <fieldset className="grid gap-2">
-        <legend className="mb-1.5 text-xs font-bold">Who works each station</legend>
-        <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+
+      <fieldset className="grid min-w-0 gap-2 border-t border-border pt-5">
+        <legend className={cn(LABEL, "mb-2 text-gold")}>Who works each station</legend>
+        <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
           {STATIONS.map((st) => (
-            <div key={st.id} className="grid grid-cols-[1.75rem_1fr] items-center gap-x-2">
-              <span className="text-lg font-bold leading-none tabular-nums" aria-hidden>
-                {st.n}
+            <div key={st.id} className="grid min-w-0 gap-1">
+              <span className="font-mono text-xs uppercase tracking-wider text-muted-foreground" aria-hidden>
+                {st.n} {st.machine} · {st.label}
               </span>
               <Select
                 value={cfg.stations[st.id] ?? UNMANNED}
@@ -245,12 +280,9 @@ function FactoryFields({ cfg, setCfg, personas }: { cfg: FactoryConfig; setCfg: 
                   setCfg({ ...cfg, stations });
                 }}
               >
-                <SelectTrigger className="w-full" aria-label={`${st.label} (${st.machine}): who works it`}>
-                  <span className="mr-auto flex min-w-0 items-baseline gap-2">
-                    <span className="shrink-0 font-bold">{st.label}</span>
-                    <span className="truncate text-muted-foreground">
-                      <SelectValue />
-                    </span>
+                <SelectTrigger className={cn(FIELD, "w-full min-w-0")} aria-label={`${st.label} (${st.machine}): who works it`}>
+                  <span className="min-w-0 truncate">
+                    <SelectValue />
                   </span>
                 </SelectTrigger>
                 <SelectContent>
@@ -265,7 +297,7 @@ function FactoryFields({ cfg, setCfg, personas }: { cfg: FactoryConfig; setCfg: 
             </div>
           ))}
         </div>
-        <p className="text-xs text-muted-foreground">An unmanned station holds items until you move them.</p>
+        <p className={HINT}>An unmanned station holds items until you move them.</p>
       </fieldset>
     </div>
   );
@@ -314,7 +346,7 @@ export function TeamSettingsDialog({ s, team, open, onOpenChange, onDeleted }: {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+      <DialogContent className="max-h-[90dvh] max-w-[calc(100vw-1.5rem)] overflow-y-auto border-border bg-background sm:max-w-xl">
         <form
           className="grid gap-5"
           onSubmit={(e) => {
@@ -323,48 +355,48 @@ export function TeamSettingsDialog({ s, team, open, onOpenChange, onDeleted }: {
           }}
         >
           <DialogHeader>
-            <DialogTitle>{team.name} settings</DialogTitle>
-            <DialogDescription>Team id: {team.id}. A folder change applies to agents started from now on.</DialogDescription>
+            <DialogTitle className={TITLE}>{team.name} settings</DialogTitle>
+            <DialogDescription className={HINT}>Team id: {team.id}. A folder change applies to agents started from now on.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-1.5">
-            <Label htmlFor="ts-name" className="text-xs font-bold">
+            <Label htmlFor="ts-name" className={LABEL}>
               Name
             </Label>
-            <Input id="ts-name" value={name} onChange={(e) => setName(e.target.value)} />
+            <Input id="ts-name" className={FIELD} value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           <div className="grid gap-1.5">
-            <Label htmlFor="ts-folder" className="text-xs font-bold">
+            <Label htmlFor="ts-folder" className={LABEL}>
               Folder
             </Label>
-            <Input id="ts-folder" className="font-mono text-xs" value={folder} onChange={(e) => setFolder(e.target.value)} />
+            <Input id="ts-folder" className={cn(FIELD, "font-mono text-sm")} value={folder} onChange={(e) => setFolder(e.target.value)} />
           </div>
-          <div className="grid gap-3">
+          <div className="grid gap-3 border-t border-border pt-5">
             <div className="flex items-start justify-between gap-4">
               <div className="grid gap-0.5">
-                <Label htmlFor="ts-factory" className="text-xs font-bold">
+                <Label htmlFor="ts-factory" className={LABEL}>
                   Run as a software factory
                 </Label>
-                <p className="text-xs text-muted-foreground">Work items move down a line of stations, and you are asked only at the gates.</p>
+                <p className={HINT}>Work items move down a line of stations, and you are asked only at the gates.</p>
               </div>
               <Switch id="ts-factory" checked={factoryOn} onCheckedChange={setFactoryOn} />
             </div>
             {factoryOn && <FactoryFields cfg={cfg} setCfg={setCfg} personas={personas} />}
-            {!factoryOn && team.factory && <p className="text-xs text-muted-foreground">Turning it off keeps the items and gates. Turn it back on to pick up where it stopped.</p>}
+            {!factoryOn && team.factory && <p className={HINT}>Turning it off keeps the items and gates. Turn it back on to pick up where it stopped.</p>}
           </div>
           {error && <p className="text-sm text-destructive">{error}</p>}
           <DialogFooter className="sm:justify-between">
             {team.id === "main" ? (
-              <span className="self-center text-xs text-muted-foreground">The main team can't be deleted.</span>
+              <span className="self-center text-sm text-muted-foreground">The main team can't be deleted.</span>
             ) : (
-              <Button type="button" variant="ghost" className="text-destructive" disabled={running > 0} title={running ? "Stop this team's agents first" : undefined} onClick={remove}>
+              <Button type="button" variant="ghost" className="min-h-11 px-1 text-destructive underline underline-offset-4 hover:bg-transparent hover:text-destructive" disabled={running > 0} title={running ? "Stop this team's agents first" : undefined} onClick={remove}>
                 Delete team
               </Button>
             )}
             <div className="flex gap-2">
-              <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+              <Button type="button" variant="outline" className="min-h-11 border-foreground bg-transparent px-5 text-foreground" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={!name.trim()}>
+              <Button type="submit" className="min-h-11 px-6 font-semibold" disabled={!name.trim()}>
                 Save
               </Button>
             </div>

@@ -14,7 +14,7 @@ Runs on macOS and Linux. On Windows, use WSL2 (see [Windows](#windows)) or Docke
 | | |
 | --- | --- |
 | ![Approval prompt flagged as Needs you, with Accept and Decline](docs/screenshots/needs-you.png) | ![Tasks flyout showing a task's A2A thread and result](docs/screenshots/tasks.png) |
-| **Needs you.** When an agent stops at an approval prompt, it turns red in the sidebar and an Accept / Decline banner appears. | **Tasks.** Every A2A task, with the full message thread and the result artifact. |
+| **Needs you.** When an agent stops at an approval prompt, it turns red in the agent strip and an Accept / Decline banner appears. | **Tasks.** Every A2A task, with the full message thread and the result artifact. |
 | ![All sessions grid with four agents](docs/screenshots/all-sessions.png) | ![Persona editor](docs/screenshots/personas.png) |
 | **All sessions.** Every running agent at once, each redrawn to fit its tile. | **Personas.** Role, rules, runtime, model, permissions and who each one may talk to. |
 
@@ -29,7 +29,7 @@ Run several projects side by side, each with its own team. Pick a team, or creat
 - **Own folder.** Each team works in its own folder: by default `<workspace root>/<team>`, changeable in the team's settings.
 - **Own personas.** A new team starts from a template (Engineering, Marketing, DevOps, Video Shorts or Software Factory) or a copy of another team's personas. Editing one team's personas never changes another's.
 - **Isolated.** Agents only see and message their own team. A persona id like `sde` means that team's engineer; another team's agents and tasks don't exist for them.
-- **One place for you.** The request bar, sidebar, Tasks and Personas all show the current team. A red count on the switcher tells you when another team is waiting on you.
+- **One place for you.** The request bar, agent strip, Tasks and Personas all show the current team. A red count on the switcher tells you when another team is waiting on you.
 
 Session ids carry the team (`mobile-app.sde-1`); the UI and agents can use the short form (`sde-1`) inside a team. An existing install from before teams becomes the **Main** team, keeping its folder, personas and history. Deleting a team removes its personas, tasks and history, but not its folder.
 
@@ -241,7 +241,7 @@ Notes:
 
 Open **Settings → Edit this team's personas**. For each persona you can set:
 
-- Name, sidebar code and color
+- Name, short code and color
 - Runtime (Claude Code, Codex or OpenCode) and model
 - Permission mode
 - Instructions and rules, which are appended to the agent's system prompt

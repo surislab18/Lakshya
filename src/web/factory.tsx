@@ -1,20 +1,8 @@
-// The Factory view: a line of stations that work items move down, the gates where a person comes in,
-// and meters for the factory's real KPI: how often it needs a person, and whether for the right reason.
-import { Fragment, useEffect, useState } from "react";
-import {
-  DraftingCompass,
-  FlaskConical,
-  NotebookPen,
-  Plus,
-  Radar,
-  RotateCcw,
-  ScanSearch,
-  Stamp,
-  Telescope,
-  TriangleAlert,
-  Truck,
-  type LucideIcon,
-} from "lucide-react";
+// The Factory view, after the archer's target: what waits on a person sits at the centre, what moves
+// without one circles it, and the line of stations below is where the items actually are. The meters
+// track the factory's real KPI: how often it needs a person, and whether for the right reason.
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { NotebookPen, Plus, RotateCcw, TriangleAlert } from "lucide-react";
 import type {
   Activity,
   CorrectionKind,
@@ -36,11 +24,9 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { api, timeAgo, type LiveState } from "./live";
 import { Mark } from "./mark";
@@ -50,17 +36,21 @@ import { shortId, type Names } from "./names";
 
 /** The stations items sit at, in line order. Learn is a loop over corrections, shown as its own band. */
 const LINE: Station[] = ["find", "triage", "spec", "build", "check", "ship", "watch"];
-const MACHINE_ICON: Record<Station, LucideIcon> = {
-  find: Radar,
-  triage: ScanSearch,
-  spec: DraftingCompass,
-  build: Stamp,
-  check: FlaskConical,
-  ship: Truck,
-  watch: Telescope,
-  learn: NotebookPen,
+/** Machine names short enough to sit on the target's ring. */
+const MACHINE_SHORT: Record<Station, string> = {
+  find: "Radar",
+  triage: "Magnifier",
+  spec: "Table",
+  build: "Press",
+  check: "Test rig",
+  ship: "Dock",
+  watch: "Periscope",
+  learn: "Notebook",
 };
 const WORK_KINDS: WorkKind[] = ["feature", "bug", "chore", "follow-up"];
+/** Station task states that mean an agent has the item in hand. */
+const AT_WORK: string[] = ["submitted", "working", "input-required"];
+const WORDS = ["Nothing", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
 
 const stationOf = (p: ItemPlace | Station) => STATIONS.find((s) => s.id === p);
 /** "4 Press · Build", as the server names places. */
@@ -129,6 +119,17 @@ function duration(ms: number) {
   if (h < 24) return m % 60 ? `${h}h ${m % 60}m` : `${h}h`;
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
+/** A duration as a big number and its unit, for the readings: ["9", "min"]. */
+function durParts(ms: number): [string, string] {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return [String(s), "sec"];
+  const m = Math.round(s / 60);
+  if (m < 60) return [String(m), "min"];
+  const h = m / 60;
+  if (h < 24) return [String(h < 10 ? Math.round(h * 10) / 10 : Math.round(h)), "hr"];
+  const d = h / 24;
+  return [String(d < 10 ? Math.round(d * 10) / 10 : Math.round(d)), d < 1.05 ? "day" : "days"];
+}
 
 /** Re-render on an interval, so ages and stall checks stay current. */
 function useTick(ms: number) {
@@ -137,6 +138,15 @@ function useTick(ms: number) {
     const t = setInterval(() => setN((n) => n + 1), ms);
     return () => clearInterval(t);
   }, [ms]);
+}
+
+const smooth = (): ScrollBehavior => (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+/** Bring the gates queue into view and put focus on its heading. */
+function scrollToQueue() {
+  const el = document.getElementById("needs-you-title");
+  if (!el) return;
+  el.scrollIntoView({ behavior: smooth(), block: "start" });
+  el.focus({ preventScroll: true });
 }
 
 export function sortGates(gates: Gate[]) {
@@ -159,6 +169,34 @@ export function stalledReason(item: WorkItem, s: LiveState, names: Names, cfg?: 
   if (!item.dispatchTask && cfg?.stations[item.place as Station] && Date.now() - item.updatedAt > 20_000) return "Its station never picked it up.";
   return null;
 }
+
+/**
+ * The two gates across the line, GO before Build and STOP before Ship, and whether each needs a
+ * person at this autonomy level. `waiting` counts items stopped at it now.
+ */
+function gateRule(kind: "go" | "ship", level: number, waiting: number) {
+  const auto = kind === "go" ? level >= 5 : level >= 4;
+  const name = kind === "go" ? "GO" : "STOP";
+  const caption = kind === "go" ? (auto ? "the factory decides" : "you decide what's built") : level >= 4 ? "stops if hard to undo" : "every change";
+  const lit = waiting > 0;
+  const status = lit ? `${plural(waiting, "item")} waiting on you` : auto ? "settled by the factory" : "stops for you";
+  const sign = kind === "go" ? (auto ? "GO · auto" : "GO · you") : auto ? "STOP · hard to undo" : "STOP · all";
+  return { auto, name, caption, lit, status, sign };
+}
+
+// ---------- shared styles ----------
+
+/** Small mono label inside running text: kinds, states, machine names. */
+const MONO = "font-mono text-[11px] uppercase tracking-[0.14em]";
+const FIELD_LABEL = "eyebrow text-muted-foreground";
+const PRIMARY = "h-11 px-5 text-[15px] font-semibold has-[>svg]:px-5";
+const BTN_LINE =
+  "inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-[2px] border border-foreground/70 px-5 text-[15px] text-foreground transition-colors hover:border-foreground hover:bg-accent disabled:pointer-events-none disabled:opacity-50";
+const BTN_QUIET =
+  "inline-flex min-h-9 shrink-0 items-center justify-center gap-1.5 rounded-[2px] border border-gold-dim px-3 py-1 text-left text-sm text-foreground transition-colors hover:border-gold hover:text-gold disabled:pointer-events-none disabled:opacity-50";
+const BTN_TEXT =
+  "inline-flex min-h-11 shrink-0 items-center px-1 text-[15px] underline decoration-1 underline-offset-4 transition-colors hover:text-gold disabled:pointer-events-none disabled:opacity-50";
+const LINK = "text-gold underline decoration-1 underline-offset-4 transition-colors hover:text-foreground";
 
 // ---------- signs ----------
 
@@ -192,7 +230,7 @@ export function GateSign({ gate, className }: { gate: Pick<Gate, "kind" | "statu
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1.5 px-1.5 py-0.5 text-[11px] font-bold uppercase leading-none tracking-[0.14em]",
+        "inline-flex shrink-0 items-center gap-1.5 px-1.5 py-1 font-mono text-[11px] font-bold uppercase leading-none tracking-[0.12em]",
         open ? "bg-destructive text-destructive-foreground" : "text-muted-foreground shadow-[inset_0_0_0_1px_currentColor]",
         className,
       )}
@@ -203,44 +241,72 @@ export function GateSign({ gate, className }: { gate: Pick<Gate, "kind" | "statu
   );
 }
 
-const smallCaps = "text-[10px] font-bold uppercase tracking-[0.2em] text-muted-foreground";
-
 // ---------- gates ----------
 
 function WorthAsk({ gate }: { gate: Gate }) {
   const [error, setError] = useState<string | null>(null);
   const rate = (worthIt: boolean) => api(`/api/gates/${gate.id}/worth`, "POST", { worthIt }).catch((e) => setError((e as Error).message));
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm" role="group" aria-label={`Was "${gate.title}" worth your attention?`}>
-      <span className="font-bold">Worth your attention?</span>
-      <Button size="xs" variant="outline" className="font-bold" onClick={() => rate(true)}>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2" role="group" aria-label={`Was "${gate.title}" worth your attention?`}>
+      <span className={cn(MONO, "text-muted-foreground")}>Worth your attention?</span>
+      <button type="button" className={BTN_QUIET} onClick={() => rate(true)}>
         Yes
-      </Button>
-      <Button size="xs" variant="outline" onClick={() => rate(false)}>
+      </button>
+      <button type="button" className={BTN_QUIET} onClick={() => rate(false)}>
         No, the factory should settle this
-      </Button>
-      {error && <p className="basis-full text-xs text-destructive">{error}</p>}
+      </button>
+      {error && (
+        <p role="alert" className="basis-full text-sm text-destructive">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
 
 /**
- * One gate: what's asked, the evidence, and only the verdicts this kind of gate takes. Used in the
- * Factory view's queue, the item drawer and the Tasks flyout.
+ * How a gate is drawn. queue: a hairline-separated entry in the Needs-you list, the note tucked away
+ * until it's wanted. drawer: the red block inside the item's own drawer, the ask as its headline.
+ * flyout: a bordered block for the Tasks flyout.
  */
-export function GateCard({ gate, s, names, onOpenItem, className }: { gate: Gate; s: LiveState; names: Names; onOpenItem?: (id: string) => void; className?: string }) {
+type GateLook = "queue" | "drawer" | "flyout";
+
+function GateBlock({ gate, s, names, onOpenItem, className, look }: { gate: Gate; s: LiveState; names: Names; onOpenItem?: (id: string) => void; className?: string; look: GateLook }) {
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [noteShown, setNoteShown] = useState(look !== "queue");
+  /** The verdict that was pressed without the note it needs. */
+  const [needNote, setNeedNote] = useState<GateVerdict | null>(null);
+  const [nudge, setNudge] = useState(0);
+  const noteRef = useRef<HTMLTextAreaElement>(null);
+  const uid = useId();
+  useEffect(() => {
+    if (nudge) noteRef.current?.focus();
+  }, [nudge]);
+
   const item = gate.itemId ? s.items.find((i) => i.id === gate.itemId) : undefined;
   const open = gate.status === "open";
   const verdicts = VERDICTS[gate.kind];
   const needsNote = verdicts.some((v) => v === "send-back" || v === "answer");
-  const noteId = `gate-note-${gate.id}`;
+  const titleId = `${uid}-title`;
+  const noteId = `${uid}-note`;
+  const hintId = `${uid}-hint`;
+  // In the drawer the item is already the page: a short ask makes the better headline.
+  const shortAsk = !!gate.question.trim() && gate.question.length <= 140 && !gate.question.includes("\n");
+  const heading = look === "drawer" && open && shortAsk ? gate.question : gate.title;
+  const body = open && heading !== gate.question ? gate.question : null;
 
   const decide = async (verdict: GateVerdict) => {
+    if ((verdict === "send-back" || verdict === "answer") && !note.trim()) {
+      setNoteShown(true);
+      setNeedNote(verdict);
+      setNudge((n) => n + 1);
+      return;
+    }
     setBusy(true);
     setError(null);
+    setNeedNote(null);
     try {
       await api(`/api/gates/${gate.id}/decide`, "POST", { verdict, note });
       setNote("");
@@ -250,51 +316,77 @@ export function GateCard({ gate, s, names, onOpenItem, className }: { gate: Gate
       setBusy(false);
     }
   };
+  const openItem = item && onOpenItem && look !== "drawer" && (
+    <button type="button" className={cn("min-h-11 text-[15px]", LINK)} onClick={() => onOpenItem(item.id)}>
+      Open the item
+    </button>
+  );
 
   return (
-    <article aria-labelledby={`gate-title-${gate.id}`} className={cn("grid gap-2.5 border bg-card p-3", open && "border-l-4 border-l-destructive", className)}>
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <GateSign gate={gate} />
-        <span className="text-xs text-muted-foreground">
-          {open ? `Asked ${timeAgo(gate.createdAt)}` : `${GATE_STATUS[gate.status]}${gate.decidedAt ? ` ${timeAgo(gate.decidedAt)}` : ""}`}
+    <article
+      aria-labelledby={titleId}
+      className={cn(
+        "grid gap-3",
+        look !== "queue" && "border p-4 sm:p-5",
+        look !== "queue" && (open ? "border-destructive" : "border-gold-dim"),
+        look === "drawer" && "sm:p-6",
+        className,
+      )}
+    >
+      <p className="font-mono text-xs leading-relaxed tracking-[0.06em] text-muted-foreground">
+        <span className={cn("font-bold uppercase tracking-[0.1em]", open ? "text-destructive" : "text-muted-foreground")}>
+          <GateGlyph kind={gate.kind} className="mr-1.5 inline size-3 align-[-1px]" />
+          {GATE_TAG[gate.kind]}
+          {look === "drawer" ? " gate" : ""}
         </span>
-      </header>
-      <div className="grid gap-0.5">
-        <h3 id={`gate-title-${gate.id}`} className="font-bold leading-snug [overflow-wrap:anywhere]">
-          {gate.title}
-        </h3>
-        <p className="text-xs text-muted-foreground">
-          From {names.who(gate.requestedBy)}
-          {item && (
+        {open
+          ? look === "drawer"
+            ? ` · asked ${timeAgo(gate.createdAt)} by ${names.who(gate.requestedBy)}`
+            : ` · ${names.who(gate.requestedBy)} · ${timeAgo(gate.createdAt)}`
+          : ` · ${GATE_STATUS[gate.status]}${gate.decidedAt ? ` ${timeAgo(gate.decidedAt)}` : ""}`}
+      </p>
+      <h3
+        id={titleId}
+        className={cn(
+          "display [overflow-wrap:anywhere]",
+          look === "drawer" ? "text-[clamp(1.6rem,4vw,2.125rem)] leading-[1.05]!" : look === "flyout" ? "text-2xl leading-[1.1]!" : "text-[28px] leading-[1.05]!",
+        )}
+      >
+        {heading}
+      </h3>
+      {item && look !== "drawer" && (
+        <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+          {item.title === gate.title ? (
+            `At ${placeShort(item.place)}`
+          ) : (
             <>
-              {", holds "}
-              {onOpenItem ? (
-                <button type="button" className="font-bold text-foreground underline-offset-2 hover:underline" onClick={() => onOpenItem(item.id)}>
-                  {item.title}
-                </button>
-              ) : (
-                <span className="font-bold text-foreground">{item.title}</span>
-              )}
-              {` at ${placeShort(item.place)}`}
+              Holds <span className="text-foreground">{item.title}</span> at {placeShort(item.place)}
             </>
           )}
         </p>
-      </div>
-      {open && <p className="whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{gate.question}</p>}
+      )}
+      {body && (
+        <p className={cn("whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]", look === "drawer" ? "text-base text-foreground/90" : "text-[15px] text-muted-foreground")}>{body}</p>
+      )}
       {gate.recommendation && (
-        <p className="text-sm [overflow-wrap:anywhere]">
-          <span className="font-bold">Recommends:</span> {gate.recommendation}
+        <p className="text-[15px] leading-relaxed [overflow-wrap:anywhere]">
+          <span className={cn(MONO, "mr-2 text-gold")}>Recommends</span>
+          {gate.recommendation}
         </p>
       )}
       {open && !!gate.options?.length && (
-        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Options: fill the note with one">
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Options: fill the note with one">
           {gate.options.map((o) => (
             <button
               key={o}
               type="button"
-              onClick={() => setNote(o)}
               aria-pressed={note === o}
-              className={cn("px-2 py-0.5 text-xs shadow-[inset_0_0_0_1px_var(--input)] hover:bg-accent", note === o && "bg-foreground text-background shadow-none hover:bg-foreground")}
+              onClick={() => {
+                setNote(o);
+                setNoteShown(true);
+                setNeedNote(null);
+              }}
+              className={cn(BTN_QUIET, note === o && "border-gold bg-gold text-primary-foreground hover:text-primary-foreground")}
             >
               {o}
             </button>
@@ -302,31 +394,73 @@ export function GateCard({ gate, s, names, onOpenItem, className }: { gate: Gate
         </div>
       )}
       {gate.evidence && (
-        <details className="group text-sm">
-          <summary className="cursor-pointer text-xs font-bold text-muted-foreground hover:text-foreground">Evidence</summary>
-          <pre className="mt-1.5 max-h-80 overflow-auto whitespace-pre-wrap break-words bg-muted p-2.5 font-mono text-xs">{gate.evidence}</pre>
+        <details className="group">
+          <summary className={cn(MONO, "flex min-h-9 cursor-pointer list-none items-center gap-2 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden")}>
+            <span aria-hidden className="transition-transform group-open:rotate-90">
+              ›
+            </span>
+            Evidence
+          </summary>
+          <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words border bg-card p-3 font-mono text-xs leading-relaxed">{gate.evidence}</pre>
         </details>
       )}
       {open ? (
-        <form className="grid gap-2" onSubmit={(e) => e.preventDefault()}>
-          <Label htmlFor={noteId} className="text-xs font-bold">
-            Note{needsNote && <span className="font-normal text-muted-foreground"> (needed to {verdicts.includes("answer") ? "answer or send back" : "send back"})</span>}
-          </Label>
-          <Textarea id={noteId} rows={2} value={note} onChange={(e) => setNote(e.target.value)} className="min-h-14 text-sm" />
-          <div className="flex flex-wrap gap-2">
-            {verdicts.map((v, i) => (
-              <Button
-                key={v}
+        <form className="grid gap-3" onSubmit={(e) => e.preventDefault()}>
+          {noteShown && (
+            <div className="grid gap-2">
+              <label htmlFor={noteId} className={FIELD_LABEL}>
+                Note
+                {needsNote && <span className="ml-1.5 normal-case tracking-normal">(needed to {verdicts.includes("answer") ? "answer or send back" : "send back"})</span>}
+              </label>
+              <Textarea
+                ref={noteRef}
+                id={noteId}
+                rows={2}
+                value={note}
+                onChange={(e) => {
+                  setNote(e.target.value);
+                  if (e.target.value.trim()) setNeedNote(null);
+                }}
+                aria-invalid={needNote ? true : undefined}
+                aria-describedby={needNote ? hintId : undefined}
+                className="min-h-14 bg-card text-[15px] md:text-[15px]"
+              />
+              {needNote && (
+                <p id={hintId} role="alert" className="text-sm text-destructive">
+                  {needNote === "answer" ? "Write your answer here, then press Answer." : `Say what to change here, then press ${VERDICT_LABEL[gate.kind][needNote]}.`}
+                </p>
+              )}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            {verdicts.map((v, i) =>
+              i === 0 ? (
+                <Button key={v} type="button" className={PRIMARY} disabled={busy} onClick={() => decide(v)}>
+                  {VERDICT_LABEL[gate.kind][v]}
+                </Button>
+              ) : v === "send-back" || v === "drop" ? (
+                <button key={v} type="button" className={cn(BTN_TEXT, v === "drop" && "text-muted-foreground")} disabled={busy} onClick={() => decide(v)}>
+                  {VERDICT_LABEL[gate.kind][v]}
+                </button>
+              ) : (
+                <button key={v} type="button" className={BTN_LINE} disabled={busy} onClick={() => decide(v)}>
+                  {VERDICT_LABEL[gate.kind][v]}
+                </button>
+              ),
+            )}
+            {!noteShown && (
+              <button
                 type="button"
-                size="sm"
-                variant={i === 0 ? "default" : v === "drop" ? "ghost" : "outline"}
-                className="font-bold"
-                disabled={busy || ((v === "send-back" || v === "answer") && !note.trim())}
-                onClick={() => decide(v)}
+                className={cn(BTN_TEXT, "text-muted-foreground")}
+                onClick={() => {
+                  setNoteShown(true);
+                  setNudge((n) => n + 1);
+                }}
               >
-                {VERDICT_LABEL[gate.kind][v]}
-              </Button>
-            ))}
+                Add a note
+              </button>
+            )}
+            {openItem}
           </div>
           {error && (
             <p role="alert" className="text-sm text-destructive">
@@ -336,13 +470,22 @@ export function GateCard({ gate, s, names, onOpenItem, className }: { gate: Gate
         </form>
       ) : (
         <>
-          {gate.note && <p className="whitespace-pre-wrap text-sm text-muted-foreground [overflow-wrap:anywhere]">{gate.note}</p>}
+          {gate.note && <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{gate.note}</p>}
           {gate.status !== "auto" && gate.worthIt === undefined && <WorthAsk gate={gate} />}
-          {gate.worthIt !== undefined && <p className="text-xs text-muted-foreground">{gate.worthIt ? "You said it was worth your attention." : "You said the factory should settle asks like this."}</p>}
+          {gate.worthIt !== undefined && <p className="text-sm text-muted-foreground">{gate.worthIt ? "You said it was worth your attention." : "You said the factory should settle asks like this."}</p>}
+          {openItem && <div>{openItem}</div>}
         </>
       )}
     </article>
   );
+}
+
+/**
+ * One gate: what's asked, the evidence, and only the verdicts this kind of gate takes. The Factory
+ * view's queue and the item drawer draw their own looks of it; this one is for the Tasks flyout.
+ */
+export function GateCard({ gate, s, names, onOpenItem, className }: { gate: Gate; s: LiveState; names: Names; onOpenItem?: (id: string) => void; className?: string }) {
+  return <GateBlock gate={gate} s={s} names={names} onOpenItem={onOpenItem} className={className} look="flyout" />;
 }
 
 function GatesQueue({ s, names, level, onOpenItem }: { s: LiveState; names: Names; level: number; onOpenItem: (id: string) => void }) {
@@ -357,23 +500,26 @@ function GatesQueue({ s, names, level, onOpenItem }: { s: LiveState; names: Name
   ].sort((a, b) => b.at - a.at);
 
   return (
-    <div className="grid content-start gap-5 p-3 sm:p-4">
-      <section aria-labelledby="needs-you-title" className="grid gap-3">
-        <header className="flex items-baseline justify-between gap-2">
-          <h2 id="needs-you-title" className="text-lg font-bold tracking-tight">
+    <div className="grid content-start gap-10">
+      <section aria-labelledby="needs-you-title">
+        <div className="flex items-baseline justify-between gap-3 pb-2">
+          <h2 id="needs-you-title" tabIndex={-1} className="eyebrow scroll-mt-6 text-gold">
             Needs you
           </h2>
-          <span className={cn("text-sm font-bold tabular-nums", open.length ? "text-destructive" : "text-muted-foreground")}>{open.length ? plural(open.length, "gate") : "Clear"}</span>
-        </header>
+          <span className={cn("font-mono text-xs", open.length ? "font-bold text-destructive" : "text-muted-foreground")}>{open.length ? plural(open.length, "gate") : "Clear"}</span>
+        </div>
         {open.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            Nothing is waiting on you. At level {level} the line stops here for {level === 3 ? "specs and every change" : level === 4 ? "specs and hard-to-undo changes" : "hard-to-undo changes"}, churn, blockers and new rules.
-          </p>
+          <div className="grid gap-3 border-t py-6">
+            <p className="display text-[30px] italic leading-[1.1]!">Nothing needs you. The arrow is in flight.</p>
+            <p className="text-sm leading-relaxed text-muted-foreground">
+              At level {level} the line stops here for {level === 3 ? "specs and every change" : level === 4 ? "specs and hard-to-undo changes" : "hard-to-undo changes"}, churn, blockers and new rules.
+            </p>
+          </div>
         ) : (
-          <ol className="grid gap-3">
+          <ol>
             {open.map((g) => (
-              <li key={g.id}>
-                <GateCard gate={g} s={s} names={names} onOpenItem={onOpenItem} />
+              <li key={g.id} className="border-t py-5">
+                <GateBlock gate={g} s={s} names={names} onOpenItem={onOpenItem} look="queue" />
               </li>
             ))}
           </ol>
@@ -381,19 +527,19 @@ function GatesQueue({ s, names, level, onOpenItem }: { s: LiveState; names: Name
       </section>
 
       {toRate.length > 0 && (
-        <section aria-labelledby="decided-title" className="grid gap-1">
-          <h3 id="decided-title" className="text-sm font-bold">
+        <section aria-labelledby="decided-title">
+          <h3 id="decided-title" className="eyebrow text-gold">
             Recently decided
           </h3>
-          <p className="text-xs text-muted-foreground">Rate each ask. A no teaches the factory to settle asks like it.</p>
-          <ol className="mt-1">
+          <p className="mt-2 text-sm text-muted-foreground">Rate each ask. A no teaches the factory to settle asks like it.</p>
+          <ol className="mt-3">
             {toRate.map((g) => (
-              <li key={g.id} className="grid gap-1.5 border-t py-2.5">
-                <div className="flex items-start gap-2">
-                  <GateSign gate={g} />
-                  <span className="min-w-0 text-sm font-bold leading-snug [overflow-wrap:anywhere]">{g.title}</span>
+              <li key={g.id} className="grid gap-2 border-t py-4">
+                <div className="flex items-start gap-2.5">
+                  <GateSign gate={g} className="mt-0.5" />
+                  <span className="display min-w-0 text-xl leading-[1.15]! [overflow-wrap:anywhere]">{g.title}</span>
                 </div>
-                <p className="text-xs text-muted-foreground">
+                <p className="font-mono text-xs text-muted-foreground">
                   {GATE_STATUS[g.status]}
                   {g.decidedAt ? ` ${timeAgo(g.decidedAt)}, after ${duration(g.decidedAt - g.createdAt)} waiting` : ""}
                 </p>
@@ -406,13 +552,16 @@ function GatesQueue({ s, names, level, onOpenItem }: { s: LiveState; names: Name
 
       {settled.length > 0 && (
         <details className="group">
-          <summary className="cursor-pointer text-sm font-bold text-muted-foreground hover:text-foreground">
-            Settled by the factory <span className="font-normal tabular-nums">{settled.length}</span>
+          <summary className={cn(MONO, "flex min-h-11 cursor-pointer list-none items-center gap-2 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden")}>
+            <span aria-hidden className="transition-transform group-open:rotate-90">
+              ›
+            </span>
+            Settled by the factory <span className="text-foreground">{settled.length}</span>
           </summary>
-          <p className="mt-1 text-xs text-muted-foreground">Gates the level let the line pass, and choices stations made on their own. Open an item to overrule a choice.</p>
-          <ol className="mt-1">
+          <p className="mt-1 text-sm text-muted-foreground">Gates the level let the line pass, and choices stations made on their own. Open an item to overrule a choice.</p>
+          <ol className="mt-3">
             {settled.slice(0, 30).map((x) => (
-              <li key={x.key} className="border-t py-2 text-sm">
+              <li key={x.key} className="border-t py-3 text-sm">
                 {"gate" in x && x.gate ? (
                   <p className="flex items-start gap-2">
                     <GateSign gate={x.gate} />
@@ -420,11 +569,11 @@ function GatesQueue({ s, names, level, onOpenItem }: { s: LiveState; names: Name
                   </p>
                 ) : "decision" in x && x.decision ? (
                   <p className="[overflow-wrap:anywhere]">
-                    <span className="font-bold">{x.decision.choice}</span> <span className="text-muted-foreground">instead of</span> {x.decision.alternative}
-                    {x.decision.overruled && <span className="ml-1 text-xs font-bold">(overruled)</span>}
+                    <span className="font-semibold">{x.decision.choice}</span> <span className="text-muted-foreground">instead of</span> {x.decision.alternative}
+                    {x.decision.overruled && <span className={cn(MONO, "ml-2")}>overruled</span>}
                   </p>
                 ) : null}
-                <p className="mt-0.5 text-xs text-muted-foreground">
+                <p className="mt-1 text-xs text-muted-foreground">
                   {x.item ? (
                     <button type="button" className="underline-offset-2 hover:text-foreground hover:underline" onClick={() => onOpenItem(x.item!.id)}>
                       {x.item.title}
@@ -443,92 +592,67 @@ function GatesQueue({ s, names, level, onOpenItem }: { s: LiveState; names: Name
   );
 }
 
-// ---------- the gauge and the meters ----------
+// ---------- the draw of the bow: autonomy ----------
 
-const GW = 240;
-const GH = 132;
-const GCX = 120;
-const GCY = 112;
-const GR = 78;
-/** A point on the dial for a level (0 left, 5 right, over the top). */
-function dialPoint(level: number, r: number): [number, number] {
-  const a = Math.PI - (level / 5) * Math.PI;
-  return [GCX + r * Math.cos(a), GCY - r * Math.sin(a)];
-}
-function dialArc(from: number, to: number, r: number) {
-  const [x1, y1] = dialPoint(from, r);
-  const [x2, y2] = dialPoint(to, r);
-  return `M ${x1} ${y1} A ${r} ${r} 0 0 1 ${x2} ${y2}`;
-}
-
-/** Autonomy as a pressure gauge. 0-2 are one person with one assistant; a factory runs at 3, 4 or 5. */
-function AutonomyGauge({ team, level }: { team: Team; level: number }) {
+/** Autonomy as the draw of a bow: 3, 4 or 5. 0-2 are one person with one assistant, not a factory. */
+function AutonomyControl({ team, cfg }: { team: Team; cfg: FactoryConfig }) {
+  const [pending, setPending] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Hold the picked level until the team update arrives, so the buttons don't flick back.
+  useEffect(() => {
+    if (pending !== null && cfg.autonomy === pending) setPending(null);
+  }, [cfg.autonomy, pending]);
+  const level = pending ?? cfg.autonomy;
+  const info = AUTONOMY_LEVELS.find((l) => l.level === level);
+
   const set = async (n: number) => {
-    if (n < 3 || n === level) return;
+    if (busy || n === level) return;
     if (n === 5 && !confirm("Level 5, dark factory: agents decide what to build and ship it. Only hard-to-undo changes stop for you. Go to level 5?")) return;
     setError(null);
+    setBusy(true);
+    setPending(n);
     try {
-      await api(`/api/teams/${team.id}`, "PUT", { factory: { autonomy: n } });
+      // Same call as team settings; the rest of the factory config goes back unchanged.
+      await api(`/api/teams/${team.id}`, "PUT", { factory: { ...cfg, autonomy: n } });
     } catch (e) {
-      setError((e as Error).message);
+      setPending(null);
+      setError(`Couldn't change the level: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
     }
   };
-  const ticks = Array.from({ length: 26 }, (_, i) => i / 5);
 
   return (
-    <div className="grid justify-items-center">
-      <div className="relative w-[200px]" style={{ aspectRatio: `${GW} / ${GH}` }} role="radiogroup" aria-label="Autonomy level">
-        <svg viewBox={`0 0 ${GW} ${GH}`} className="absolute inset-0 size-full" aria-hidden>
-          {/* 0-2: one person, one assistant. Drawn faint and dashed: not a factory. */}
-          <path d={dialArc(0, 2.5, GR)} fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2 4" className="text-muted-foreground/50" />
-          <path d={dialArc(2.5, 5, GR)} fill="none" stroke="currentColor" strokeWidth="3" />
-          {/* The last stretch, where the lights go down. */}
-          <path d={dialArc(4.5, 5, GR - 4)} fill="none" stroke="currentColor" strokeWidth="5" className="text-foreground/35" />
-          {ticks.map((t) => {
-            const major = Number.isInteger(t);
-            const [x1, y1] = dialPoint(t, GR - (major ? 11 : 5));
-            const [x2, y2] = dialPoint(t, GR);
-            return <line key={t} x1={x1} y1={y1} x2={x2} y2={y2} stroke="currentColor" strokeWidth={major ? 2 : 1} className={t < 2.5 ? "text-muted-foreground/40" : major ? "" : "text-muted-foreground"} />;
-          })}
-          <g className="gauge-needle" style={{ transform: `rotate(${level * 36}deg)`, transformOrigin: `${GCX}px ${GCY}px` }}>
-            <path d={`M ${GCX} ${GCY - 3.5} L ${GCX - GR + 16} ${GCY} L ${GCX} ${GCY + 3.5} Z`} fill="currentColor" />
-          </g>
-          <circle cx={GCX} cy={GCY} r="7" className="fill-terminal" stroke="currentColor" strokeWidth="2" />
-          <circle cx={GCX} cy={GCY} r="2" fill="currentColor" />
-        </svg>
-        {AUTONOMY_LEVELS.map((l) => {
-          const [x, y] = dialPoint(l.level, GR + 17);
-          const off = l.level < 3;
+    <div className="grid gap-3 border-t pt-5">
+      <p id="autonomy-label" className="eyebrow text-muted-foreground">
+        Draw of the bow · Autonomy
+      </p>
+      <div role="group" aria-labelledby="autonomy-label" aria-busy={busy || undefined} className="relative flex items-center gap-3">
+        <span aria-hidden className="absolute inset-x-0 top-1/2 h-px bg-gold" />
+        {AUTONOMY_LEVELS.filter((l) => l.level >= 3).map((l) => {
           const on = l.level === level;
           return (
-            <Tooltip key={l.level}>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  aria-disabled={off || undefined}
-                  aria-label={`Level ${l.level}, ${l.name}`}
-                  onClick={() => !off && set(l.level)}
-                  className={cn(
-                    "absolute grid size-6 -translate-x-1/2 -translate-y-1/2 place-items-center text-xs font-bold tabular-nums transition-colors",
-                    off ? "cursor-not-allowed text-muted-foreground/40" : "hover:bg-accent",
-                    on && "bg-foreground text-background hover:bg-foreground",
-                  )}
-                  style={{ left: `${(x / GW) * 100}%`, top: `${(y / GH) * 100}%` }}
-                >
-                  {l.level}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>{off ? "One person, one assistant. A factory starts at 3." : `${l.name}. ${l.you}`}</TooltipContent>
-            </Tooltip>
+            <button
+              key={l.level}
+              type="button"
+              aria-pressed={on}
+              aria-label={`Level ${l.level}: ${l.name}`}
+              onClick={() => set(l.level)}
+              className={cn(
+                "display relative grid size-14 shrink-0 place-items-center rounded-full border border-gold text-[28px] transition-colors duration-300",
+                on ? "bg-gold text-primary-foreground" : "bg-background text-foreground hover:bg-accent",
+              )}
+            >
+              {l.level}
+            </button>
           );
         })}
       </div>
-      <span className={cn(smallCaps, "-mt-0.5")}>Autonomy</span>
+      <p className="display text-[26px] italic leading-[1.1]!">{info?.name}</p>
+      <p className="max-w-[36ch] text-[15px] leading-relaxed text-muted-foreground">{info?.you}</p>
       {error && (
-        <p role="alert" className="max-w-52 text-center text-xs text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
@@ -536,29 +660,125 @@ function AutonomyGauge({ team, level }: { team: Team; level: number }) {
   );
 }
 
-function Segments({ fraction }: { fraction: number }) {
-  const lit = Math.round(Math.min(1, Math.max(0, fraction)) * 10);
+// ---------- the target ----------
+
+/** A point on a circle as left/top percentages of its square box: clockwise from the top. */
+function ringPoint(i: number, n: number, r: number) {
+  const a = (i / n) * 2 * Math.PI;
+  return { left: `${50 + r * Math.sin(a)}%`, top: `${50 - r * Math.cos(a)}%` };
+}
+/** Most dots in orbit at once; past this the rings would be noise. */
+const ORBIT_CAP = 12;
+
+function Target({ s, names, cfg, onStation }: { s: LiveState; names: Names; cfg: FactoryConfig; onStation: (st: Station) => void }) {
+  const level = cfg.autonomy;
+  const dark = level === 5;
+  const gates = s.gates.filter((g) => g.status === "open").length;
+  const tasks = new Map(s.tasks.map((t) => [t.id, t]));
+  const moving = s.items.filter((i) => isOpenItem(i) && !i.waiting);
+  const shown = moving.slice(0, ORBIT_CAP);
+  const rings = [shown.filter((_, k) => k % 2 === 0), shown.filter((_, k) => k % 2 === 1)];
+  const tone = (i: WorkItem) =>
+    i.dispatchTask && AT_WORK.includes(tasks.get(i.dispatchTask)?.status.state ?? "") ? "bg-gold" : stalledReason(i, s, names, cfg) ? "bg-idle" : "bg-foreground";
+  const waitingAt = (kind: GateKind) => s.gates.filter((g) => g.status === "open" && g.kind === kind && g.itemId).length;
+  const centre = (
+    <>
+      <span className={cn("display text-[clamp(2.5rem,14cqw,5rem)] leading-[0.9]!", gates ? "text-destructive" : "text-foreground")}>{gates}</span>
+      <span className="font-mono text-[clamp(8px,2.2cqw,11px)] uppercase tracking-[0.14em]">{gates === 0 ? "All clear" : gates === 1 ? "Needs you" : "Need you"}</span>
+    </>
+  );
+
   return (
-    <span className="flex gap-px" aria-hidden>
-      {Array.from({ length: 10 }, (_, i) => (
-        <span key={i} className={cn("h-1 flex-1", i < lit ? "bg-foreground" : "bg-foreground/15")} />
-      ))}
-    </span>
+    <div>
+      <div className="@container relative mx-auto aspect-square w-full max-w-[580px]">
+        <div aria-hidden className="absolute inset-[4%] rounded-full border border-gold-dim" />
+        {rings.map((dots, r) => (
+          <div
+            key={r}
+            aria-hidden
+            className={cn("absolute rounded-full border", r === 0 ? "inset-[17%] animate-orbit border-dashed border-gold-dim" : "inset-[28%] animate-orbit-reverse border-border")}
+          >
+            {dots.map((i, k) => (
+              <span key={i.id} className={cn("absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full", tone(i))} style={ringPoint(k + r * 0.5, dots.length, 50)} />
+            ))}
+          </div>
+        ))}
+        {gates > 0 && <div aria-hidden className="absolute inset-[37%] animate-pulse-ring rounded-full border border-destructive" style={{ opacity: 0.25 }} />}
+        {gates > 0 ? (
+          <button
+            type="button"
+            onClick={scrollToQueue}
+            aria-label={`${plural(gates, "gate")} waiting for you. Go to the queue.`}
+            className="absolute inset-[37%] flex flex-col items-center justify-center gap-0.5 rounded-full border border-destructive bg-card transition-colors hover:bg-accent"
+          >
+            {centre}
+          </button>
+        ) : (
+          <div className="absolute inset-[37%] flex flex-col items-center justify-center gap-0.5 rounded-full border border-gold-dim bg-card">{centre}</div>
+        )}
+        {LINE.map((id, k) => {
+          const st = stationOf(id)!;
+          const items = s.items.filter((i) => i.place === id);
+          const waiting = items.filter((i) => i.waiting).length;
+          const rule = id === "build" ? gateRule("go", level, waitingAt("go")) : id === "ship" ? gateRule("ship", level, waitingAt("ship")) : undefined;
+          const dim = dark && !waiting && !rule?.lit;
+          const label = `${st.n} ${st.machine}, ${st.label}: ${items.length ? plural(items.length, "item") : "no items"}${waiting ? `, ${waiting} waiting on you` : ""}${rule ? `. ${rule.name} gate ${rule.status}, ${rule.caption}` : ""}. Show its column.`;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onStation(id)}
+              aria-label={label}
+              className={cn(
+                "absolute z-10 grid w-max max-w-[6.5rem] -translate-x-1/2 -translate-y-1/2 justify-items-center gap-0.5 border bg-background px-1.5 py-1 text-center transition-[opacity,background-color] duration-700 hover:bg-accent focus-visible:opacity-100 @md:max-w-[8.5rem] @md:px-2.5",
+                waiting ? "border-destructive" : "border-transparent",
+                dim && "opacity-45 hover:opacity-100",
+              )}
+              style={ringPoint(k, LINE.length, 46)}
+            >
+              <span className="whitespace-nowrap font-mono text-[10px] uppercase tracking-[0.08em] text-gold @md:text-[11px]">
+                {st.n} {MACHINE_SHORT[id]}
+              </span>
+              <span className="display text-lg @md:text-2xl">
+                {st.label}
+                {items.length > 0 && <span className="ml-1 align-top font-mono text-[10px] text-muted-foreground @md:text-[11px]">{items.length}</span>}
+              </span>
+              {rule && (
+                <span className={cn("font-mono text-[10px] font-bold uppercase leading-tight @md:text-[11px]", rule.lit ? "text-destructive" : rule.auto ? "text-muted-foreground" : "text-foreground")}>{rule.sign}</span>
+              )}
+              {/* On a small target the red edge alone marks it; the words need the room. */}
+              {waiting > 0 && <span className="hidden font-mono text-[11px] font-bold uppercase text-destructive @md:block">{waiting} waiting</span>}
+            </button>
+          );
+        })}
+      </div>
+      <p className="mt-7 text-center font-mono text-xs text-muted-foreground">
+        In orbit: moving without you. At the centre: waiting for you.
+        {moving.length > ORBIT_CAP && ` Showing ${ORBIT_CAP} of ${moving.length} in orbit.`}
+      </p>
+      <p className="sr-only">
+        {plural(moving.length, "item")} moving without you, {plural(gates, "gate")} waiting for you.
+      </p>
+    </div>
   );
 }
 
-function Meter({ label, value, sub, fraction, alert, onClick }: { label: string; value: string; sub: string; fraction?: number; alert?: boolean; onClick?: () => void }) {
+// ---------- the readings ----------
+
+function Reading({ value, unit, label, detail, alert, onClick }: { value: string; unit?: string; label: string; detail?: string; alert?: boolean; onClick?: () => void }) {
   const body = (
     <>
-      <span className="text-[10px] font-bold uppercase leading-tight tracking-[0.16em] text-muted-foreground">{label}</span>
-      <span className={cn("text-2xl font-bold leading-none tracking-tight tabular-nums", alert && "text-destructive")}>{value}</span>
-      {fraction !== undefined ? <Segments fraction={fraction} /> : <span className="h-1" aria-hidden />}
-      <span className="text-xs text-muted-foreground">{sub}</span>
+      <span className={cn("display text-[clamp(2.75rem,6vw,4rem)]", alert && "text-destructive")}>
+        {value}
+        {unit && <span className="text-[26px] text-muted-foreground"> {unit}</span>}
+      </span>
+      <span className="text-sm leading-snug text-muted-foreground">{label}</span>
+      {detail && <span className="font-mono text-[11px] leading-snug text-muted-foreground">{detail}</span>}
     </>
   );
-  const cls = "grid min-w-0 content-start gap-1.5 bg-sidebar px-3 py-2.5 text-left";
+  const cls = "grid min-w-0 content-start gap-1.5 py-5 text-left";
   return onClick ? (
-    <button type="button" className={cn(cls, "hover:bg-accent")} onClick={onClick}>
+    <button type="button" className={cn(cls, "transition-colors hover:bg-accent/50")} onClick={onClick}>
       {body}
     </button>
   ) : (
@@ -577,252 +797,35 @@ function Meters({ s }: { s: LiveState }) {
     .slice(0, 20);
   const waits = decided.map((g) => g.decidedAt! - g.createdAt).sort((a, b) => a - b);
   const median = waits.length ? (waits.length % 2 ? waits[(waits.length - 1) / 2]! : (waits[waits.length / 2 - 1]! + waits[waits.length / 2]!) / 2) : undefined;
+  const [medianValue, medianUnit] = median === undefined ? ["–", undefined] : durParts(median);
   const rated = s.gates.filter((g) => g.worthIt !== undefined);
   const worth = rated.filter((g) => g.worthIt).length;
   const auto = s.gates.filter((g) => g.status === "auto").length;
   const choices = s.items.reduce((n, i) => n + i.decisions.length, 0);
-  const toQueue = () => {
-    const el = document.getElementById("needs-you-title");
-    el?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
 
   return (
-    <div className="grid min-w-0 flex-1 basis-[34rem] grid-cols-2 gap-px self-stretch border bg-border md:grid-cols-5 [&>:last-child]:col-span-2 md:[&>:last-child]:col-span-1" aria-label="Where your attention goes">
-      <Meter label="Moving without you" value={open.length ? `${Math.round((moving / open.length) * 100)}%` : "–"} sub={open.length ? `${moving} of ${plural(open.length, "open item")}` : "No open items"} fraction={open.length ? moving / open.length : 0} />
-      <Meter
-        label="Waiting on you"
-        value={String(waiting.length)}
-        sub={waiting.length ? `Oldest asked ${timeAgo(oldest)}` : "Nothing waiting"}
-        alert={waiting.length > 0}
-        onClick={waiting.length ? toQueue : undefined}
+    <section aria-label="Where your attention goes" className="grid grid-cols-[repeat(auto-fit,minmax(9rem,1fr))] gap-x-6 border-t sm:gap-x-8">
+      <Reading
+        value={open.length ? String(moving) : "–"}
+        unit={open.length ? `of ${open.length}` : undefined}
+        label="moving without you"
+        detail={open.length ? `${Math.round((moving / open.length) * 100)}% of open items` : "no open items"}
       />
-      <Meter label="Median wait" value={median === undefined ? "–" : duration(median)} sub={decided.length ? `Last ${plural(decided.length, "decision")}` : "No decisions yet"} />
-      <Meter label="Worth your attention" value={rated.length ? `${Math.round((worth / rated.length) * 100)}%` : "–"} sub={rated.length ? `${worth} of ${rated.length} rated` : "Rate decided gates"} fraction={rated.length ? worth / rated.length : 0} />
-      <Meter label="Settled by the factory" value={String(auto + choices)} sub={`${plural(auto, "gate")}, ${plural(choices, "choice")}`} />
-    </div>
-  );
-}
-
-// ---------- the line ----------
-
-function PassDots({ passes, max }: { passes: number; max: number }) {
-  const n = Math.max(max, passes);
-  const label = `${passes} of ${max} round trips through Check used`;
-  return (
-    <span className="flex gap-0.5" role="img" aria-label={label} title={label}>
-      {Array.from({ length: n }, (_, i) => (
-        <span key={i} className={cn("size-1.5 text-muted-foreground/70 shadow-[inset_0_0_0_1px_currentColor]", i < passes && "bg-current text-foreground")} />
-      ))}
-    </span>
-  );
-}
-
-function ItemCard({ item, s, names, cfg, onOpenItem }: { item: WorkItem; s: LiveState; names: Names; cfg: FactoryConfig; onOpenItem: (id: string) => void }) {
-  const [error, setError] = useState<string | null>(null);
-  const owner = item.owner ? names.session.get(item.owner) : undefined;
-  const gate = item.waiting ? s.gates.find((g) => g.id === item.waiting) : undefined;
-  const stall = stalledReason(item, s, names, cfg);
-  const handBack = () => api(`/api/items/${item.id}/redispatch`, "POST").catch((e) => setError((e as Error).message));
-
-  return (
-    <article
-      className={cn(
-        "group relative grid gap-1.5 border bg-card p-2.5 text-sm transition-colors animate-in fade-in slide-in-from-left-4 duration-500 hover:border-foreground/40 motion-reduce:animate-none",
-        item.waiting ? "border-destructive shadow-[0_0_0_1px_var(--destructive)] hover:border-destructive" : "dimmable",
-        stall && "border-dashed border-foreground/50",
-      )}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-bold uppercase tracking-[0.14em] text-muted-foreground">{item.kind}</span>
-        {cfg.maxPasses > 0 && <PassDots passes={item.passes} max={cfg.maxPasses} />}
-      </div>
-      <h4 className="line-clamp-3 font-bold leading-snug [overflow-wrap:anywhere]">
-        <button type="button" onClick={() => onOpenItem(item.id)} className="text-left after:absolute after:inset-0 after:content-[''] group-hover:underline">
-          {item.title}
-        </button>
-      </h4>
-      {owner && (
-        <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          <Mark activity={owner.activity} className={cn(owner.activity !== "attention" && "text-foreground")} />
-          <span className="min-w-0 truncate">{shortId(owner.id)}</span>
-        </p>
-      )}
-      {(item.hardToUndo || item.waiting) && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {item.hardToUndo && (
-            <span className="px-1 text-[10px] font-bold uppercase tracking-[0.12em] shadow-[inset_0_0_0_1px_currentColor]" title={`Hard to undo: ${item.hardToUndo}`}>
-              Hard to undo
-            </span>
-          )}
-          {item.waiting && (
-            <span className="flex items-center gap-1 text-xs font-bold text-destructive">
-              <GateGlyph kind={gate?.kind ?? "blocked"} className="size-3" />
-              Waiting on you
-            </span>
-          )}
-        </div>
-      )}
-      {stall && (
-        <div className="relative z-10 flex flex-wrap items-center justify-between gap-1.5">
-          <span className="text-[10px] font-bold uppercase tracking-[0.16em]" title={stall}>
-            Stalled
-          </span>
-          <Button size="xs" variant="outline" className="font-bold" onClick={handBack} aria-label={`Hand "${item.title}" back to its station`} title={stall}>
-            Hand back
-          </Button>
-          {error && <p className="basis-full text-xs text-destructive">{error}</p>}
-        </div>
-      )}
-    </article>
-  );
-}
-
-const HEADER = "min-h-[10rem] border-b px-3 pt-3 pb-2.5";
-
-function StationColumn(p: {
-  station: Station;
-  items: WorkItem[];
-  persona?: Persona;
-  s: LiveState;
-  names: Names;
-  cfg: FactoryConfig;
-  empty?: React.ReactNode;
-  onOpenItem: (id: string) => void;
-  onOpenSettings: () => void;
-}) {
-  const st = stationOf(p.station)!;
-  const Icon = MACHINE_ICON[p.station];
-  const owners = p.items.map((i) => (i.owner ? p.names.session.get(i.owner) : undefined)).filter((x) => !!x);
-  const lamp: Activity | "none" = owners.some((x) => x.activity === "working") ? "working" : owners.some((x) => x.activity !== "exited") ? "idle" : "none";
-
-  return (
-    <section aria-labelledby={`station-${p.station}`} className="flex min-w-0 flex-1 basis-0 flex-col">
-      <header className={cn(HEADER, "dimmable")} title={st.does}>
-        <div className="flex items-start justify-between gap-2">
-          <span className="text-4xl font-bold leading-none tracking-tighter tabular-nums">{st.n}</span>
-          <span className="flex items-center gap-2 pt-1 text-muted-foreground">
-            <Mark activity={lamp} className={cn(lamp === "working" && "text-foreground")} />
-            <Icon className="size-4" aria-hidden />
-          </span>
-        </div>
-        <p className={cn(smallCaps, "mt-2")}>{st.machine}</p>
-        <h3 id={`station-${p.station}`} className="text-base font-bold leading-tight">
-          {st.label} <span className="font-normal text-muted-foreground tabular-nums">{p.items.length || ""}</span>
-        </h3>
-        {p.persona ? (
-          <p className="mt-1 flex min-w-0 items-center gap-1.5 text-xs">
-            <span className="size-2 shrink-0" style={{ background: p.persona.color }} aria-hidden />
-            <span className="min-w-0 truncate">{p.persona.name}</span>
-          </p>
-        ) : (
-          <button type="button" onClick={p.onOpenSettings} className="mt-1 flex items-start gap-1 text-left text-xs font-bold text-muted-foreground hover:text-foreground">
-            <TriangleAlert className="mt-px size-3 shrink-0" aria-hidden />
-            <span>Unmanned: map a persona in team settings</span>
-          </button>
-        )}
-        {p.station === "check" && (
-          <p className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
-            <RotateCcw className="size-3 shrink-0" aria-hidden /> Fail: back round to 4
-          </p>
-        )}
-      </header>
-      <ol className="flex flex-1 flex-col gap-2 p-2">
-        {p.items.map((i) => (
-          // Keyed by place too, so an item that moves arrives with the belt's slide.
-          <li key={`${i.id}@${i.place}`}>
-            <ItemCard item={i} s={p.s} names={p.names} cfg={p.cfg} onOpenItem={p.onOpenItem} />
-          </li>
-        ))}
-        {p.items.length === 0 && p.empty}
-      </ol>
-    </section>
-  );
-}
-
-/** A gate across the line: GO between Spec and Build, STOP between Check and Ship. */
-function GateMarker({ kind, level, waiting }: { kind: "go" | "ship"; level: number; waiting: number }) {
-  const auto = kind === "go" ? level >= 5 : level >= 4;
-  const name = kind === "go" ? "GO" : "STOP";
-  const caption = kind === "go" ? (auto ? "the factory decides" : "you decide what's built") : level >= 4 ? "stops if hard to undo" : "every change";
-  const lit = waiting > 0;
-  const status = lit ? `${plural(waiting, "item")} waiting on you` : auto ? "settled by the factory" : "stops for you";
-  return (
-    <div role="group" aria-label={`${name} gate: ${status}, ${caption}`} className="relative flex w-12 shrink-0 flex-col items-center pt-3" title={`${name} gate: ${caption}`}>
-      <span aria-hidden className={cn("absolute inset-y-0 left-1/2 -translate-x-1/2 border-l-2 border-dashed", lit ? "border-destructive/70" : "border-foreground/20")} />
-      <svg viewBox="0 0 44 44" className={cn("relative size-11", lit && "animate-gate-glow")} aria-hidden>
-        {kind === "ship" ? (
-          <polygon
-            points="13,1.5 31,1.5 42.5,13 42.5,31 31,42.5 13,42.5 1.5,31 1.5,13"
-            strokeWidth="2"
-            className={lit ? "fill-destructive stroke-destructive" : "fill-terminal stroke-foreground"}
-          />
-        ) : (
-          <rect
-            x="1.5"
-            y="8"
-            width="41"
-            height="28"
-            strokeWidth="2"
-            strokeDasharray={auto && !lit ? "4 3" : undefined}
-            className={lit ? "fill-destructive stroke-destructive" : auto ? "fill-terminal stroke-muted-foreground" : "fill-terminal stroke-foreground"}
-          />
-        )}
-        <text
-          x="22"
-          y="22.5"
-          textAnchor="middle"
-          dominantBaseline="central"
-          fontSize={kind === "ship" ? 10.5 : 14}
-          fontWeight="700"
-          letterSpacing="0.06em"
-          className={lit ? "fill-destructive-foreground" : auto && kind === "go" ? "fill-muted-foreground" : "fill-foreground"}
-        >
-          {name}
-        </text>
-      </svg>
-      {lit && <span className="relative mt-1.5 bg-destructive px-1.5 text-xs font-bold text-destructive-foreground tabular-nums">{waiting}</span>}
-      {auto && !lit && <span className="relative mt-1.5 bg-terminal px-1 text-[10px] font-bold uppercase tracking-widest text-muted-foreground shadow-[inset_0_0_0_1px_currentColor]">auto</span>}
-      <span className="relative mt-2 bg-terminal py-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-muted-foreground [writing-mode:vertical-rl]">{caption}</span>
-    </div>
-  );
-}
-
-function DoneColumn({ done, dropped, onOpenItem }: { done: WorkItem[]; dropped: WorkItem[]; onOpenItem: (id: string) => void }) {
-  return (
-    <section aria-labelledby="station-done" className="dimmable flex w-32 shrink-0 flex-col border-l">
-      <header className={HEADER}>
-        <span className="text-4xl font-bold leading-none tracking-tighter tabular-nums">{done.length}</span>
-        <p className={cn(smallCaps, "mt-2")}>Off the line</p>
-        <h3 id="station-done" className="text-base font-bold leading-tight">
-          Done
-        </h3>
-        <p className="mt-1 text-xs text-muted-foreground">{dropped.length} dropped</p>
-      </header>
-      <ol className="grid grid-cols-1 gap-0.5 p-2">
-        {done.slice(0, 6).map((i) => (
-          <li key={i.id}>
-            <button type="button" className="flex w-full items-baseline gap-1 text-left text-xs hover:underline" onClick={() => onOpenItem(i.id)} title={i.title}>
-              <span aria-hidden>✓</span>
-              <span className="min-w-0 truncate">{i.title}</span>
-            </button>
-          </li>
-        ))}
-        {done.length > 6 && <li className="text-xs text-muted-foreground">and {done.length - 6} more</li>}
-      </ol>
-      {dropped.length > 0 && (
-        <details className="px-2 pb-2">
-          <summary className="cursor-pointer text-xs font-bold text-muted-foreground hover:text-foreground">Dropped</summary>
-          <ol className="mt-1 grid grid-cols-1 gap-0.5">
-            {dropped.slice(0, 12).map((i) => (
-              <li key={i.id}>
-                <button type="button" className="w-full truncate text-left text-xs text-muted-foreground line-through hover:text-foreground" onClick={() => onOpenItem(i.id)} title={i.title}>
-                  {i.title}
-                </button>
-              </li>
-            ))}
-          </ol>
-        </details>
-      )}
+      <Reading
+        value={String(waiting.length)}
+        label="waiting on you"
+        detail={waiting.length ? `oldest asked ${timeAgo(oldest)}` : "nothing waiting"}
+        alert={waiting.length > 0}
+        onClick={waiting.length ? scrollToQueue : undefined}
+      />
+      <Reading value={medianValue} unit={medianUnit} label="median wait for an answer" detail={decided.length ? `last ${plural(decided.length, "decision")}` : "no decisions yet"} />
+      <Reading
+        value={rated.length ? String(worth) : "–"}
+        unit={rated.length ? `of ${rated.length}` : undefined}
+        label="asks were worth asking"
+        detail={rated.length ? `${Math.round((worth / rated.length) * 100)}% worth your attention` : "rate decided gates"}
+      />
+      <Reading value={String(auto + choices)} label="settled by the factory" detail={`${plural(auto, "gate")}, ${plural(choices, "choice")}`} />
     </section>
   );
 }
@@ -847,38 +850,44 @@ function LearnBand({ s, team, persona, onOpenSettings }: { s: LiveState; team: T
   };
 
   return (
-    <section aria-labelledby="station-learn" className="dimmable grid gap-x-6 gap-y-3 border-t px-3 py-3 md:grid-cols-[minmax(11rem,auto)_1fr_auto] md:items-start">
-      <div className="flex items-start gap-3">
-        <span className="text-4xl font-bold leading-none tracking-tighter tabular-nums">8</span>
-        <div className="min-w-0">
-          <p className={smallCaps}>Notebook</p>
-          <h3 id="station-learn" className="flex items-center gap-1.5 text-base font-bold leading-tight">
-            Learn <NotebookPen className="size-4 text-muted-foreground" aria-hidden />
-          </h3>
-          {persona ? (
-            <p className="mt-1 flex items-center gap-1.5 text-xs">
-              <span className="size-2 shrink-0" style={{ background: persona.color }} aria-hidden />
-              {persona.name}
-            </p>
-          ) : (
-            <button type="button" onClick={onOpenSettings} className="mt-1 flex items-start gap-1 text-left text-xs font-bold text-muted-foreground hover:text-foreground">
-              <TriangleAlert className="mt-px size-3 shrink-0" aria-hidden /> Unmanned: map a persona in team settings
-            </button>
-          )}
-        </div>
+    <section aria-labelledby="station-learn" className="grid gap-x-10 gap-y-4 border-t py-6 md:grid-cols-[minmax(13rem,auto)_minmax(0,1fr)_auto] md:items-start">
+      <div className="grid content-start gap-2">
+        <h2 id="station-learn" className="eyebrow text-gold">
+          8 Notebook · Learn
+        </h2>
+        {persona ? (
+          <p className="flex items-center gap-2 text-sm">
+            <span className="size-2 shrink-0" style={{ background: persona.color }} aria-hidden />
+            {persona.name}
+          </p>
+        ) : (
+          <button type="button" onClick={onOpenSettings} className="flex items-start gap-1.5 text-left text-sm text-muted-foreground underline-offset-2 hover:text-foreground hover:underline">
+            <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden /> Unmanned: map a persona in team settings
+          </button>
+        )}
       </div>
       <div className="min-w-0">
-        <p className="text-sm">
-          <span className="font-bold tabular-nums">{fresh.length}</span> new {fresh.length === 1 ? "correction" : "corrections"} from your gates and overrules
+        <p className="text-[15px] leading-relaxed">
+          <span className="display text-2xl">{fresh.length}</span> new {fresh.length === 1 ? "correction" : "corrections"} from your gates and overrules
           <span className="text-muted-foreground"> · </span>
-          <span className={cn("tabular-nums", rules > 0 && "font-bold text-destructive")}>{plural(rules, "proposed rule")}</span>
-          {rules > 0 && " waiting on you"}
+          <span className={cn(rules > 0 && "text-destructive")}>
+            {plural(rules, "proposed rule")}
+            {rules > 0 && " waiting on you"}
+          </span>
+          {rules > 0 && (
+            <>
+              {" "}
+              <button type="button" className={LINK} onClick={scrollToQueue}>
+                Read {rules === 1 ? "the rule" : "the rules"}
+              </button>
+            </>
+          )}
         </p>
         {s.corrections.length > 0 ? (
-          <ul className="mt-1.5 grid gap-1">
+          <ul className="mt-3">
             {s.corrections.slice(0, 3).map((c) => (
-              <li key={c.id} className={cn("flex min-w-0 items-baseline gap-2 text-xs", c.consumedAt && "text-muted-foreground")}>
-                <span className="shrink-0 text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground">{CORRECTION_LABEL[c.kind]}</span>
+              <li key={c.id} className={cn("flex min-w-0 items-baseline gap-3 border-t py-2 text-sm", c.consumedAt && "text-muted-foreground")}>
+                <span className={cn(MONO, "shrink-0 text-muted-foreground")}>{CORRECTION_LABEL[c.kind]}</span>
                 <span className="truncate" title={c.text}>
                   {c.text}
                 </span>
@@ -886,19 +895,256 @@ function LearnBand({ s, team, persona, onOpenSettings }: { s: LiveState; team: T
             ))}
           </ul>
         ) : (
-          <p className="mt-1 text-xs text-muted-foreground">When you send something back, overrule a choice or say an ask wasn't worth it, it lands here. Learn turns patterns into rules you approve.</p>
-        )}
-      </div>
-      <div className="relative grid justify-items-start gap-1 md:justify-items-end">
-        <Button size="sm" variant="outline" className="font-bold" disabled={busy || fresh.length === 0} onClick={run} title={fresh.length ? undefined : "No new corrections to learn from"}>
-          <NotebookPen /> Run Learn
-        </Button>
-        {note && (
-          <p role="status" className={cn("text-xs", note.ok ? "text-muted-foreground" : "text-destructive")}>
-            {note.text}
+          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
+            When you send something back, overrule a choice or say an ask wasn't worth it, it lands here. Learn turns patterns into rules you approve.
           </p>
         )}
       </div>
+      <div className="grid justify-items-start gap-1.5 md:justify-items-end">
+        <button type="button" className={BTN_LINE} disabled={busy || fresh.length === 0} onClick={run}>
+          <NotebookPen className="size-4" aria-hidden /> Run Learn
+        </button>
+        {fresh.length === 0 && !note && <p className="text-xs text-muted-foreground">No new corrections to learn from</p>}
+        <p role="status" className={cn("text-sm", note?.ok === false ? "text-destructive" : "text-muted-foreground")}>
+          {note?.text}
+        </p>
+      </div>
+    </section>
+  );
+}
+
+// ---------- the line ----------
+
+function PassDots({ passes, max }: { passes: number; max: number }) {
+  const n = Math.max(max, passes);
+  const label = `${passes} of ${max} round trips through Check used`;
+  return (
+    <span className="flex gap-1" role="img" aria-label={label} title={label}>
+      {Array.from({ length: n }, (_, i) => (
+        <span key={i} className={cn("size-1.5 rounded-full border", i < passes ? "border-foreground bg-foreground" : "border-idle")} />
+      ))}
+    </span>
+  );
+}
+
+function ItemCard({ item, s, names, cfg, onOpenItem }: { item: WorkItem; s: LiveState; names: Names; cfg: FactoryConfig; onOpenItem: (id: string) => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const owner = item.owner ? names.session.get(item.owner) : undefined;
+  const gate = item.waiting ? s.gates.find((g) => g.id === item.waiting) : undefined;
+  const stall = stalledReason(item, s, names, cfg);
+  const handBack = () => api(`/api/items/${item.id}/redispatch`, "POST").catch((e) => setError((e as Error).message));
+
+  return (
+    <article
+      className={cn(
+        "group relative grid gap-2 border p-3 text-sm transition-colors animate-in fade-in slide-in-from-left-4 duration-500 hover:border-gold-dim motion-reduce:animate-none",
+        item.waiting ? "border-l-2 border-l-destructive hover:border-l-destructive" : "dimmable",
+        stall && "border-dashed border-idle",
+      )}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className={cn(MONO, "tracking-[0.12em] text-muted-foreground")}>{item.kind}</span>
+        {cfg.maxPasses > 0 && <PassDots passes={item.passes} max={cfg.maxPasses} />}
+      </div>
+      <h4 className="display line-clamp-3 text-xl leading-[1.1]! [overflow-wrap:anywhere]">
+        <button type="button" onClick={() => onOpenItem(item.id)} className="text-left decoration-1 underline-offset-4 after:absolute after:inset-0 after:content-[''] group-hover:underline">
+          {item.title}
+        </button>
+      </h4>
+      {owner && (
+        <p className="flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+          <Mark activity={owner.activity} />
+          <span className="min-w-0 truncate">{shortId(owner.id)}</span>
+        </p>
+      )}
+      {(item.hardToUndo || item.waiting) && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
+          {item.hardToUndo && (
+            <span className={cn(MONO, "px-1 py-px text-[10px] tracking-[0.12em] shadow-[inset_0_0_0_1px_currentColor]")} title={`Hard to undo: ${item.hardToUndo}`}>
+              Hard to undo
+            </span>
+          )}
+          {item.waiting && (
+            <span className="flex items-center gap-1 font-mono text-[11px] font-bold uppercase tracking-[0.08em] text-destructive">
+              <GateGlyph kind={gate?.kind ?? "blocked"} className="size-3" />
+              Waiting on you
+            </span>
+          )}
+        </div>
+      )}
+      {stall && (
+        <div className="relative z-10 grid gap-1.5">
+          <p className="text-xs leading-snug text-muted-foreground">
+            <span className={cn(MONO, "mr-1.5 font-bold text-foreground")}>Stalled</span>
+            {stall}
+          </p>
+          <button type="button" className={cn(BTN_QUIET, "justify-self-start")} onClick={handBack} aria-label={`Hand "${item.title}" back to its station`} title={stall}>
+            Hand back
+          </button>
+          {error && (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
+const HEADER = "min-h-[9.5rem] border-b px-3 pt-3 pb-3";
+
+function StationColumn(p: {
+  station: Station;
+  items: WorkItem[];
+  persona?: Persona;
+  s: LiveState;
+  names: Names;
+  cfg: FactoryConfig;
+  lit: boolean;
+  empty?: ReactNode;
+  onOpenItem: (id: string) => void;
+  onOpenSettings: () => void;
+}) {
+  const st = stationOf(p.station)!;
+  const owners = p.items.map((i) => (i.owner ? p.names.session.get(i.owner) : undefined)).filter((x) => !!x);
+  const lamp: Activity | "none" = owners.some((x) => x.activity === "working") ? "working" : owners.some((x) => x.activity !== "exited") ? "idle" : "none";
+
+  return (
+    <section
+      id={`line-${p.station}`}
+      tabIndex={-1}
+      aria-labelledby={`station-${p.station}`}
+      data-lit={p.lit || undefined}
+      className="flex min-w-0 flex-1 basis-0 scroll-mt-6 flex-col border-r transition-[background-color,box-shadow] duration-700 focus-visible:outline-offset-[-2px] data-[lit]:bg-accent/70 data-[lit]:shadow-[inset_0_2px_0_var(--gold)]"
+    >
+      <header className={cn(HEADER, "dimmable")} title={st.does}>
+        <div className="flex items-center justify-between gap-2">
+          <span className={cn(MONO, "whitespace-nowrap text-gold")} title={st.machine}>
+            {st.n} {MACHINE_SHORT[p.station]}
+          </span>
+          <Mark activity={lamp} />
+        </div>
+        <h3 id={`station-${p.station}`} className="display mt-2 text-[28px]">
+          {st.label}
+          {p.items.length > 0 && <span className="ml-2 align-middle font-mono text-xs text-muted-foreground">{p.items.length}</span>}
+        </h3>
+        {p.persona ? (
+          <p className="mt-2 flex min-w-0 items-center gap-1.5 text-xs">
+            <span className="size-2 shrink-0" style={{ background: p.persona.color }} aria-hidden />
+            <span className="min-w-0 truncate">{p.persona.name}</span>
+          </p>
+        ) : (
+          <button
+            type="button"
+            onClick={p.onOpenSettings}
+            className="mt-2 flex items-start gap-1 text-left text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+          >
+            <TriangleAlert className="mt-px size-3 shrink-0" aria-hidden />
+            <span>Unmanned: map a persona in team settings</span>
+          </button>
+        )}
+        {p.station === "check" && (
+          <p className="mt-1.5 flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
+            <RotateCcw className="size-3 shrink-0" aria-hidden /> Fail: back round to 4
+          </p>
+        )}
+      </header>
+      <ol className="flex flex-1 flex-col gap-2 p-2">
+        {p.items.map((i) => (
+          // Keyed by place too, so an item that moves arrives with the belt's slide.
+          <li key={`${i.id}@${i.place}`}>
+            <ItemCard item={i} s={p.s} names={p.names} cfg={p.cfg} onOpenItem={p.onOpenItem} />
+          </li>
+        ))}
+        {p.items.length === 0 && p.empty}
+      </ol>
+    </section>
+  );
+}
+
+/** A gate across the line: GO between Spec and Build, STOP between Check and Ship. */
+function GateMarker({ kind, level, waiting }: { kind: "go" | "ship"; level: number; waiting: number }) {
+  const { auto, name, caption, lit, status } = gateRule(kind, level, waiting);
+  return (
+    <div role="group" aria-label={`${name} gate: ${status}, ${caption}`} className="relative flex w-12 shrink-0 flex-col items-center pt-3" title={`${name} gate: ${caption}`}>
+      <span aria-hidden className={cn("absolute inset-y-0 left-1/2 -translate-x-1/2 border-l border-dashed", lit ? "border-destructive" : "border-gold-dim")} />
+      <svg viewBox="0 0 44 44" className={cn("relative size-11", lit && "animate-gate-glow")} aria-hidden>
+        {kind === "ship" ? (
+          <polygon
+            points="13,1.5 31,1.5 42.5,13 42.5,31 31,42.5 13,42.5 1.5,31 1.5,13"
+            strokeWidth="1.5"
+            className={lit ? "fill-destructive stroke-destructive" : "fill-background stroke-foreground"}
+          />
+        ) : (
+          <rect
+            x="1.5"
+            y="8"
+            width="41"
+            height="28"
+            strokeWidth="1.5"
+            strokeDasharray={auto && !lit ? "4 3" : undefined}
+            className={lit ? "fill-destructive stroke-destructive" : auto ? "fill-background stroke-idle" : "fill-background stroke-foreground"}
+          />
+        )}
+        <text
+          x="22"
+          y="22.5"
+          textAnchor="middle"
+          dominantBaseline="central"
+          fontSize={kind === "ship" ? 10 : 13}
+          fontWeight="700"
+          letterSpacing="0.06em"
+          className={cn("font-mono", lit ? "fill-destructive-foreground" : auto && kind === "go" ? "fill-muted-foreground" : "fill-foreground")}
+        >
+          {name}
+        </text>
+      </svg>
+      {lit && <span className="relative mt-1.5 bg-destructive px-1.5 font-mono text-xs font-bold text-destructive-foreground">{waiting}</span>}
+      {auto && !lit && <span className="relative mt-1.5 bg-background px-1 font-mono text-[10px] uppercase tracking-widest text-muted-foreground shadow-[inset_0_0_0_1px_currentColor]">auto</span>}
+      <span className="relative mt-2 bg-background py-1.5 font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground [writing-mode:vertical-rl]">{caption}</span>
+    </div>
+  );
+}
+
+function DoneColumn({ done, dropped, onOpenItem }: { done: WorkItem[]; dropped: WorkItem[]; onOpenItem: (id: string) => void }) {
+  return (
+    <section aria-labelledby="station-done" className="dimmable flex w-40 shrink-0 flex-col">
+      <header className={HEADER}>
+        <span className={cn(MONO, "text-muted-foreground")}>Off the line</span>
+        <h3 id="station-done" className="display mt-2 text-[28px]">
+          Done
+          <span className="ml-2 align-middle font-mono text-xs text-muted-foreground">{done.length}</span>
+        </h3>
+        <p className="mt-2 text-xs text-muted-foreground">{dropped.length} dropped</p>
+      </header>
+      <ol className="grid grid-cols-1 gap-0.5 p-2">
+        {done.slice(0, 6).map((i) => (
+          <li key={i.id}>
+            <button type="button" className="flex min-h-8 w-full items-baseline gap-1.5 py-1 text-left text-sm hover:underline" onClick={() => onOpenItem(i.id)} title={i.title}>
+              <span aria-hidden className="text-muted-foreground">
+                ✓
+              </span>
+              <span className="min-w-0 truncate">{i.title}</span>
+            </button>
+          </li>
+        ))}
+        {done.length > 6 && <li className="py-1 text-xs text-muted-foreground">and {done.length - 6} more</li>}
+      </ol>
+      {dropped.length > 0 && (
+        <details className="px-2 pb-2">
+          <summary className={cn(MONO, "min-h-8 cursor-pointer py-1 text-muted-foreground hover:text-foreground")}>Dropped</summary>
+          <ol className="mt-1 grid grid-cols-1 gap-0.5">
+            {dropped.slice(0, 12).map((i) => (
+              <li key={i.id}>
+                <button type="button" className="w-full truncate py-1 text-left text-sm text-muted-foreground line-through hover:text-foreground" onClick={() => onOpenItem(i.id)} title={i.title}>
+                  {i.title}
+                </button>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
     </section>
   );
 }
@@ -934,36 +1180,37 @@ function AddWorkDialog({ team, open, onOpenChange }: { team: Team; open: boolean
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className="sm:max-w-xl sm:p-8">
         <form
-          className="grid gap-5"
+          className="grid gap-6"
           onSubmit={(e) => {
             e.preventDefault();
             if (title.trim()) add();
           }}
         >
-          <DialogHeader>
-            <DialogTitle>Add work</DialogTitle>
-            <DialogDescription>It goes on the line at 1 Find. The Scout looks at it first, then it moves down the stations.</DialogDescription>
+          <DialogHeader className="gap-3 text-left sm:text-left">
+            <p className="eyebrow text-gold">1 Radar · Find</p>
+            <DialogTitle className="display text-[40px] font-normal">Add work</DialogTitle>
+            <DialogDescription className="text-[15px] leading-relaxed">It goes on the line at 1 Find. The Scout looks at it first, then it moves down the stations.</DialogDescription>
           </DialogHeader>
-          <div className="grid gap-1.5">
-            <Label htmlFor="work-title" className="text-xs font-bold">
+          <div className="grid gap-2">
+            <label htmlFor="work-title" className={FIELD_LABEL}>
               Title
-            </Label>
-            <Input id="work-title" autoFocus maxLength={160} placeholder="Password reset emails arrive late" value={title} onChange={(e) => setTitle(e.target.value)} />
+            </label>
+            <Input id="work-title" autoFocus maxLength={160} placeholder="Password reset emails arrive late" value={title} onChange={(e) => setTitle(e.target.value)} className="h-11" />
           </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor="work-details" className="text-xs font-bold">
+          <div className="grid gap-2">
+            <label htmlFor="work-details" className={FIELD_LABEL}>
               Details
-            </Label>
+            </label>
             <Textarea id="work-details" rows={4} placeholder="What you see, what you expect, links, anything the line should know" value={summary} onChange={(e) => setSummary(e.target.value)} />
           </div>
-          <div className="grid gap-1.5">
-            <Label htmlFor="work-kind" className="text-xs font-bold">
+          <div className="grid gap-2">
+            <label htmlFor="work-kind" className={FIELD_LABEL}>
               Kind
-            </Label>
+            </label>
             <Select value={kind} onValueChange={(v) => setKind(v as WorkKind)}>
-              <SelectTrigger id="work-kind" className="w-48 capitalize">
+              <SelectTrigger id="work-kind" className="w-48 capitalize data-[size=default]:h-11">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -975,12 +1222,16 @@ function AddWorkDialog({ team, open, onOpenChange }: { team: Team; open: boolean
               </SelectContent>
             </Select>
           </div>
-          {error && <p className="text-sm text-destructive">{error}</p>}
-          <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <DialogFooter className="items-center gap-3 sm:gap-5">
+            <button type="button" className={BTN_TEXT} onClick={() => onOpenChange(false)}>
               Cancel
-            </Button>
-            <Button type="submit" disabled={busy || !title.trim()} className="font-bold">
+            </button>
+            <Button type="submit" disabled={busy || !title.trim()} className={PRIMARY}>
               Add to the line
             </Button>
           </DialogFooter>
@@ -991,6 +1242,20 @@ function AddWorkDialog({ team, open, onOpenChange }: { team: Team; open: boolean
 }
 
 // ---------- the view ----------
+
+function Headline({ gates, moving, anyItems }: { gates: number; moving: number; anyItems: boolean }) {
+  if (gates > 0)
+    return (
+      <>
+        <span className="italic text-destructive">{WORDS[gates] ?? String(gates)}</span> {gates === 1 ? "thing needs you." : "things need you."}
+      </>
+    );
+  return (
+    <>
+      <span className="italic">Nothing</span> needs you. {moving ? "The line is moving." : anyItems ? "The line is clear." : "Nothing is on the line yet."}
+    </>
+  );
+}
 
 /** The software factory floor for one team. `s` is already narrowed to the team. */
 export function FactoryView({
@@ -1008,9 +1273,15 @@ export function FactoryView({
 }) {
   useTick(15_000);
   const [adding, setAdding] = useState(false);
+  /** The station picked on the target, lit in the line for a moment. */
+  const [lit, setLit] = useState<Station | null>(null);
+  useEffect(() => {
+    if (!lit) return;
+    const t = setTimeout(() => setLit(null), 1800);
+    return () => clearTimeout(t);
+  }, [lit]);
   const cfg = team.factory!;
   const level = cfg.autonomy;
-  const info = AUTONOMY_LEVELS.find((l) => l.level === level);
   const personaAt = (st: Station) => {
     const id = cfg.stations[st];
     return id ? s.personas.find((p) => p.id === id) : undefined;
@@ -1020,48 +1291,78 @@ export function FactoryView({
     s.items.filter((i) => i.place === st).sort((a, b) => Number(!a.waiting) - Number(!b.waiting) || arrived(a) - arrived(b));
   const waitingAt = (kind: GateKind) => s.gates.filter((g) => g.status === "open" && g.kind === kind && g.itemId).length;
   const tasks = new Map(s.tasks.map((t) => [t.id, t]));
-  const atWork = s.items.filter((i) => isOpenItem(i) && !i.waiting && i.dispatchTask && ["submitted", "working", "input-required"].includes(tasks.get(i.dispatchTask)?.status.state ?? "")).length;
+  const atWork = s.items.filter((i) => isOpenItem(i) && !i.waiting && i.dispatchTask && AT_WORK.includes(tasks.get(i.dispatchTask)?.status.state ?? "")).length;
   const empty = s.items.length === 0;
   const dark = level === 5;
+  const gates = s.gates.filter((g) => g.status === "open").length;
+  const moving = s.items.filter((i) => isOpenItem(i) && !i.waiting).length;
+
+  const showStation = (st: Station) => {
+    const el = document.getElementById(`line-${st}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: smooth(), block: "start", inline: "center" });
+    el.focus({ preventScroll: true });
+    setLit(st);
+  };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-terminal xl:overflow-hidden">
-      {/* Top strip: the dial that sets which gates need a person, and where attention goes. */}
-      <div className="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-3 border-b bg-sidebar px-3 py-3 sm:px-4">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <AutonomyGauge team={team} level={level} />
-          <div className="grid min-w-[13rem] max-w-64 flex-1 gap-1">
-            <p className={smallCaps}>Level {level}</p>
-            <p className="text-lg font-bold leading-tight tracking-tight">{info?.name}</p>
-            <p className="text-sm text-muted-foreground">{info?.you}</p>
-            {cfg.goal && (
-              <p className="line-clamp-2 text-xs text-muted-foreground" title={cfg.goal}>
-                <span className="font-bold text-foreground">Goal:</span> {cfg.goal}
-              </p>
-            )}
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-background">
+      <div className="mx-auto grid w-full max-w-[100rem] gap-10 px-[clamp(16px,3vw,48px)] pt-6 pb-12">
+        {/* The target: the situation and the bow on the left, the line as rings, what needs you on the right. */}
+        <section aria-labelledby="factory-headline" className="flex flex-wrap items-start gap-x-6 gap-y-10">
+          {/* The situation and the target centre on each other. Beside them the queue scrolls in its own box, so a long queue doesn't push the readings and the line off the screen. */}
+          <div className="flex min-w-0 flex-[4_1_844px] flex-wrap items-center gap-x-6 gap-y-10">
+            <div className="flex min-w-0 flex-[1_1_300px] animate-rise flex-col gap-5">
+              <p className="eyebrow text-gold">The target</p>
+              <h1 id="factory-headline" className="display text-balance text-[clamp(2.5rem,4.4vw,4rem)]">
+                <Headline gates={gates} moving={moving} anyItems={!empty} />
+              </h1>
+              {cfg.goal ? (
+                <p className="line-clamp-4 max-w-[40ch] text-[17px] leading-relaxed text-muted-foreground" title={cfg.goal}>
+                  <span className={cn(MONO, "mr-2 text-gold")}>Goal</span>
+                  {cfg.goal}
+                </p>
+              ) : (
+                <p className="max-w-[34ch] text-[17px] leading-relaxed text-muted-foreground">You see only what needs you. Everything else keeps moving.</p>
+              )}
+              <AutonomyControl team={team} cfg={cfg} />
+            </div>
+
+            <div className="min-w-0 flex-[3_1_520px] overflow-hidden px-[clamp(34px,5vw,56px)] py-11">
+              <Target s={s} names={names} cfg={cfg} onStation={showStation} />
+            </div>
           </div>
+
+          <aside
+            aria-labelledby="needs-you-title"
+            className="min-w-0 flex-[1_1_320px] self-start min-[1280px]:max-h-[max(34rem,calc(100dvh-13rem))] min-[1280px]:overflow-y-auto min-[1280px]:overscroll-contain min-[1280px]:pr-3 min-[1280px]:[scrollbar-width:thin]"
+          >
+            <GatesQueue s={s} names={names} level={level} onOpenItem={onOpenItem} />
+          </aside>
+        </section>
+
+        <div>
+          <Meters s={s} />
+          <LearnBand s={s} team={team} persona={personaAt("learn")} onOpenSettings={onOpenSettings} />
         </div>
-        <Meters s={s} />
-        <Button className="shrink-0 font-bold" onClick={() => setAdding(true)}>
-          <Plus /> Add work
-        </Button>
-      </div>
 
-      <div className="flex flex-col xl:min-h-0 xl:flex-1 xl:flex-row">
-        <aside aria-label="Gates" className="border-b xl:order-last xl:w-[22rem] xl:shrink-0 xl:overflow-y-auto xl:border-b-0 xl:border-l">
-          <GatesQueue s={s} names={names} level={level} onOpenItem={onOpenItem} />
-        </aside>
-
-        <div className="factory-floor flex min-w-0 flex-1 flex-col xl:overflow-y-auto" data-dark={dark}>
-          <div className="dimmable flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b px-3 py-1.5 text-xs text-muted-foreground">
-            <h2 className={smallCaps}>The line</h2>
-            <span>
-              {atWork ? `${plural(atWork, "item")} at work` : "Belt stopped: no station is working an item"}
-              {dark && " · Lights down: dark factory"}
-            </span>
-          </div>
-          <div className="overflow-x-auto">
-            <div className="flex min-w-[78rem] flex-col">
+        <section aria-labelledby="line-title" className="grid gap-4">
+          <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-t pt-6">
+            <div className="grid gap-2">
+              <h2 id="line-title" className="eyebrow text-gold">
+                The line
+              </h2>
+              <p className="text-sm text-muted-foreground">
+                {atWork ? `${plural(atWork, "item")} at work` : "Belt stopped: no station is working an item"}
+                {dark && " · Lights down: dark factory"}
+              </p>
+            </div>
+            <Button className={PRIMARY} onClick={() => setAdding(true)}>
+              <Plus /> Add work
+            </Button>
+          </header>
+          <div className="factory-floor overflow-x-auto border-y" data-dark={dark} role="region" aria-label="Stations, scrolls sideways" tabIndex={0}>
+            <div className="flex min-w-[82rem] flex-col">
               <div className="flex">
                 {LINE.map((st) => (
                   <Fragment key={st}>
@@ -1074,11 +1375,12 @@ export function FactoryView({
                       s={s}
                       names={names}
                       cfg={cfg}
+                      lit={lit === st}
                       onOpenItem={onOpenItem}
                       onOpenSettings={onOpenSettings}
                       empty={
                         st === "find" && empty ? (
-                          <li className="border border-dashed p-2.5 text-xs text-muted-foreground">
+                          <li className="display border border-dashed p-3 text-lg italic leading-[1.2]! text-muted-foreground">
                             Nothing on the line yet. Add work, or type a request below: the Scout splits it into items here.
                           </li>
                         ) : undefined
@@ -1088,11 +1390,10 @@ export function FactoryView({
                 ))}
                 <DoneColumn done={s.items.filter((i) => i.place === "done")} dropped={s.items.filter((i) => i.place === "dropped")} onOpenItem={onOpenItem} />
               </div>
-              <div aria-hidden className="dimmable factory-belt h-2.5 border-y border-foreground/15" data-running={atWork > 0} />
+              <div aria-hidden className="dimmable factory-belt h-1.5 border-t" data-running={atWork > 0} />
             </div>
           </div>
-          <LearnBand s={s} team={team} persona={personaAt("learn")} onOpenSettings={onOpenSettings} />
-        </div>
+        </section>
       </div>
 
       <AddWorkDialog team={team} open={adding} onOpenChange={setAdding} />
@@ -1118,48 +1419,58 @@ function DecisionRow({ item, d, names }: { item: WorkItem; d: Decision; names: N
     }
   };
   return (
-    <li className="grid gap-1 border-t py-2.5">
-      <p className="text-sm [overflow-wrap:anywhere]">
-        <span className={cn("font-bold", d.overruled && "line-through decoration-1")}>{d.choice}</span> <span className="text-muted-foreground">instead of</span> {d.alternative}
-      </p>
-      {d.why && <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{d.why}</p>}
-      <p className="text-xs text-muted-foreground">
-        {names.who(d.by)} at {placeShort(d.station)}, {timeAgo(d.at)}
-      </p>
-      {d.overruled ? (
-        <p className="text-sm [overflow-wrap:anywhere]">
-          <span className="font-bold">Overruled {timeAgo(d.overruled.at)}:</span> {d.overruled.note}
+    <li className="grid gap-3 border-t py-4">
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <div className="grid min-w-0 flex-[999_1_16rem] gap-1">
+          <p className={cn("display text-2xl leading-[1.1]! [overflow-wrap:anywhere]", d.overruled && "text-muted-foreground line-through decoration-1")}>{d.choice}</p>
+          <p className="text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+            Instead of: {d.alternative} · {names.who(d.by)} at {placeShort(d.station)}, {timeAgo(d.at)}
+          </p>
+        </div>
+        {!d.overruled && (
+          <button type="button" className={BTN_LINE} aria-expanded={open} aria-controls={`${id}-form`} onClick={() => setOpen((v) => !v)}>
+            Overrule
+          </button>
+        )}
+      </div>
+      {d.why && <p className="text-[15px] leading-relaxed [overflow-wrap:anywhere]">{d.why}</p>}
+      {d.overruled && (
+        <p className="text-[15px] leading-relaxed [overflow-wrap:anywhere]">
+          <span className={cn(MONO, "mr-2")}>Overruled {timeAgo(d.overruled.at)}</span>
+          {d.overruled.note}
         </p>
-      ) : open ? (
+      )}
+      {!d.overruled && open && (
         <form
-          className="mt-1 grid gap-2"
+          id={`${id}-form`}
+          className="grid gap-3"
           onSubmit={(e) => {
             e.preventDefault();
             if (note.trim()) submit();
           }}
         >
-          <Label htmlFor={id} className="text-xs font-bold">
+          <label htmlFor={id} className={FIELD_LABEL}>
             What it should be instead
-          </Label>
-          <Textarea id={id} rows={2} autoFocus value={note} onChange={(e) => setNote(e.target.value)} />
-          <label className="flex items-center gap-2 text-sm">
+          </label>
+          <Textarea id={id} rows={2} autoFocus value={note} onChange={(e) => setNote(e.target.value)} className="bg-card text-[15px] md:text-[15px]" />
+          <label className="flex min-h-9 items-center gap-2.5 text-sm">
             <Checkbox checked={ask} onCheckedChange={(v) => setAsk(v === true)} />
             It should have asked me first
           </label>
-          <div className="flex justify-end gap-2">
-            <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>
+          <div className="flex flex-wrap items-center justify-end gap-x-5 gap-y-2">
+            <button type="button" className={BTN_TEXT} onClick={() => setOpen(false)}>
               Cancel
-            </Button>
-            <Button type="submit" size="sm" className="font-bold" disabled={!note.trim()}>
-              Overrule
+            </button>
+            <Button type="submit" className={PRIMARY} disabled={!note.trim()}>
+              Overrule it
             </Button>
           </div>
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          {error && (
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+          )}
         </form>
-      ) : (
-        <Button variant="link" size="xs" className="justify-self-start px-0 font-bold" onClick={() => setOpen(true)}>
-          Overrule
-        </Button>
       )}
     </li>
   );
@@ -1185,41 +1496,101 @@ function MoveItem({ item }: { item: WorkItem }) {
     }
   };
   return (
-    <section aria-labelledby={`move-${item.id}`} className="grid gap-2 border-t-2 border-foreground pt-2">
-      <h4 id={`move-${item.id}`} className="text-sm font-bold">
+    <section aria-labelledby={`move-${item.id}`} className="grid gap-3 border-t border-gold-dim pt-6">
+      <h3 id={`move-${item.id}`} className="eyebrow text-gold">
         Move it yourself
-      </h4>
-      <p className="text-xs text-muted-foreground">
+      </h3>
+      <p className="text-sm leading-relaxed text-muted-foreground">
         A person's override: it skips the line's rules{item.waiting ? " and decides the gate it's waiting at" : ""}. The station working it now stops, and the next one picks it up.
       </p>
       <form
-        className="grid gap-2"
+        className="grid gap-4"
         onSubmit={(e) => {
           e.preventDefault();
           move();
         }}
       >
-        <div className="flex flex-wrap gap-2">
-          <Select value={to} onValueChange={(v) => setTo(v as ItemPlace)}>
-            <SelectTrigger className="w-56" aria-label="Move to">
-              <SelectValue placeholder="Move to" />
-            </SelectTrigger>
-            <SelectContent>
-              {ITEM_PLACES.filter((p) => p !== item.place).map((p) => (
-                <SelectItem key={p} value={p}>
-                  {placeName(p)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button type="submit" variant="outline" className="font-bold" disabled={!to || busy}>
-            Move
-          </Button>
+        <div className="grid gap-2">
+          <label htmlFor={`move-to-${item.id}`} className={FIELD_LABEL}>
+            Move to
+          </label>
+          <div className="flex flex-wrap gap-3">
+            <Select value={to} onValueChange={(v) => setTo(v as ItemPlace)}>
+              <SelectTrigger id={`move-to-${item.id}`} className="w-64 max-w-full data-[size=default]:h-11">
+                <SelectValue placeholder="Pick a place" />
+              </SelectTrigger>
+              <SelectContent>
+                {ITEM_PLACES.filter((p) => p !== item.place).map((p) => (
+                  <SelectItem key={p} value={p}>
+                    {placeName(p)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <button type="submit" className={BTN_LINE} disabled={!to || busy}>
+              Move
+            </button>
+          </div>
         </div>
-        <Input aria-label="Note for the station" placeholder="Note for the station (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
-        {error && <p className="text-sm text-destructive">{error}</p>}
+        <div className="grid gap-2">
+          <label htmlFor={`move-note-${item.id}`} className={FIELD_LABEL}>
+            Note for the station <span className="normal-case tracking-normal">(optional)</span>
+          </label>
+          <Input id={`move-note-${item.id}`} value={note} onChange={(e) => setNote(e.target.value)} className="h-11" />
+        </div>
+        {error && (
+          <p role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+        )}
       </form>
     </section>
+  );
+}
+
+/** Seven dots along a hairline: stations passed in gold, the current one red while it waits on you, the rest grey. */
+function PathDots({ item }: { item: WorkItem }) {
+  const here = LINE.indexOf(item.place as Station);
+  // How far down the line it got: all of it when done, the station it left from when dropped.
+  const reached =
+    item.place === "done"
+      ? LINE.length - 1
+      : item.place === "dropped"
+        ? LINE.indexOf((item.events.findLast((e) => e.to === "dropped")?.from ?? "find") as Station)
+        : here;
+  const hot = !!item.waiting && here >= 0;
+  return (
+    <div className="grid gap-3">
+      <ol aria-label="Its path down the line" className="grid grid-cols-7 border-t border-gold-dim">
+        {LINE.map((id, i) => {
+          const st = stationOf(id)!;
+          const now = i === here;
+          const passed = i <= reached;
+          return (
+            <li key={id} aria-current={now ? "step" : undefined} className="-mt-[6px] flex min-w-0 flex-col gap-2">
+              <span className="relative size-[11px]">
+                <span className={cn("absolute inset-0 rounded-full border", now && hot ? "border-destructive bg-destructive" : passed ? "border-gold bg-gold" : "border-idle bg-background")} />
+                {now && hot && <span aria-hidden className="absolute inset-0 animate-pulse-ring rounded-full border border-destructive" style={{ opacity: 0 }} />}
+                {now && !hot && <span aria-hidden className="absolute -inset-1 rounded-full border border-gold" />}
+              </span>
+              <span className={cn("font-mono text-[11px]", passed ? "text-foreground" : "text-idle")}>{st.n}</span>
+              <span className={cn("display text-[clamp(0.9rem,2.4vw,1.25rem)] [overflow-wrap:anywhere]", now && hot ? "text-destructive" : passed ? "text-foreground" : "text-idle")}>{st.label}</span>
+              <span className="sr-only">{now ? (hot ? "here, waiting on you" : "here") : passed ? "passed" : "not reached"}</span>
+            </li>
+          );
+        })}
+      </ol>
+      {!isOpenItem(item) && <p className={cn(MONO, "text-muted-foreground")}>{item.place === "done" ? "Done · off the line" : "Dropped · off the line"}</p>}
+    </div>
+  );
+}
+
+function Fact({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return (
+    <>
+      <dt className="pt-0.5 font-mono text-xs uppercase tracking-[0.1em] text-muted-foreground">{label}</dt>
+      <dd className={cn("min-w-0 [overflow-wrap:anywhere]", className)}>{children}</dd>
+    </>
   );
 }
 
@@ -1235,143 +1606,161 @@ function ItemDetail({ item, s, names, onOpenTask }: { item: WorkItem; s: LiveSta
 
   return (
     <>
-      <SheetHeader className="px-6 pt-5">
-        <p className={smallCaps}>
-          {item.kind} · {placeName(item.place)}
-        </p>
-        <SheetTitle className="pr-6 text-xl font-bold leading-tight tracking-tight [overflow-wrap:anywhere]">{item.title}</SheetTitle>
-        <SheetDescription className="whitespace-pre-wrap [overflow-wrap:anywhere]">{item.summary || "No details."}</SheetDescription>
-      </SheetHeader>
-      <div className="grid gap-5 px-6 pb-10">
-        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-xs">
-          <dt className="text-muted-foreground">Place</dt>
-          <dd>{st ? `${st.n} ${st.machine} · ${st.label}, ${st.does.toLowerCase()}` : placeName(item.place)}</dd>
-          <dt className="text-muted-foreground">Kind</dt>
-          <dd className="capitalize">{item.kind}</dd>
-          <dt className="text-muted-foreground">Round trips</dt>
-          <dd>
-            {item.passes} of {cfg?.maxPasses ?? "?"} through Check
-          </dd>
+      <SheetHeader className="gap-3 px-6 pt-8 pb-2">
+        <p className="eyebrow text-muted-foreground">
+          {item.kind}
           {item.hardToUndo && (
             <>
-              <dt className="text-muted-foreground">Hard to undo</dt>
-              <dd className="font-bold">{item.hardToUndo}</dd>
+              {" · "}
+              <span className="font-bold text-destructive">Hard to undo</span>
             </>
           )}
-          <dt className="text-muted-foreground">Working it</dt>
-          <dd className="flex items-center gap-1.5">
+        </p>
+        <SheetTitle className="display pr-8 text-[clamp(2rem,6vw,3rem)] font-normal [overflow-wrap:anywhere]">{item.title}</SheetTitle>
+        <SheetDescription className="whitespace-pre-wrap text-base leading-relaxed [overflow-wrap:anywhere]">{item.summary || "No details."}</SheetDescription>
+      </SheetHeader>
+      <div className="grid gap-9 px-6 pt-4 pb-12">
+        <PathDots item={item} />
+
+        {(item.dispatchTask || stall || error) && (
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+            {item.dispatchTask && (
+              <button type="button" className={cn("min-h-11 text-[15px]", LINK)} onClick={() => onOpenTask(item.dispatchTask!)}>
+                Open its station task
+              </button>
+            )}
+            {stall && (
+              <div className="flex basis-full flex-wrap items-center gap-x-4 gap-y-2 border border-dashed border-idle p-3">
+                <p className="min-w-0 flex-[999_1_14rem] text-sm leading-relaxed text-muted-foreground">
+                  <span className={cn(MONO, "mr-2 font-bold text-foreground")}>Stalled</span>
+                  {stall}
+                </p>
+                <button type="button" className={BTN_LINE} onClick={() => api(`/api/items/${item.id}/redispatch`, "POST").catch((e) => setError((e as Error).message))}>
+                  Hand back
+                </button>
+              </div>
+            )}
+            {error && (
+              <p role="alert" className="basis-full text-sm text-destructive">
+                {error}
+              </p>
+            )}
+          </div>
+        )}
+
+        {waitingGate && <GateBlock gate={waitingGate} s={s} names={names} look="drawer" />}
+
+        <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-3 text-[15px] leading-snug">
+          <Fact label="Place">
+            {st ? `${st.n} ${st.machine} · ${st.label}` : placeName(item.place)}
+            {st && <span className="mt-0.5 block text-sm text-muted-foreground">{st.does}</span>}
+          </Fact>
+          <Fact label="Kind" className="capitalize">
+            {item.kind}
+          </Fact>
+          <Fact label="Round trips">
+            {item.passes} of {cfg?.maxPasses ?? "?"} through Check
+          </Fact>
+          {item.hardToUndo && (
+            <Fact label="Hard to undo" className="text-destructive">
+              {item.hardToUndo}
+            </Fact>
+          )}
+          <Fact label="Working it" className="flex items-center gap-2">
             {owner ? (
               <>
-                <Mark activity={owner.activity} /> {shortId(owner.id)}
+                <Mark activity={owner.activity} /> <span className="font-mono text-sm">{shortId(owner.id)}</span>
               </>
             ) : item.waiting ? (
-              "Nobody: it waits on you"
+              "Nobody. It waits on you."
             ) : isOpenItem(item) ? (
               "Nobody yet"
             ) : (
               "Off the line"
             )}
-          </dd>
+          </Fact>
           {item.waiting && (
-            <>
-              <dt className="text-muted-foreground">Waiting at</dt>
-              <dd className="font-bold text-destructive">{waitingGate ? `${GATE_TAG[waitingGate.kind]} gate` : item.waiting}</dd>
-            </>
+            <Fact label="Waiting at" className="text-destructive">
+              {waitingGate ? `${GATE_TAG[waitingGate.kind]} gate` : item.waiting}
+            </Fact>
           )}
-          <dt className="text-muted-foreground">Added</dt>
-          <dd>
+          <Fact label="Added">
             {names.who(item.createdBy)}, {timeAgo(item.createdAt)}
-          </dd>
-          <dt className="text-muted-foreground">Item</dt>
-          <dd className="break-all">{item.id}</dd>
+          </Fact>
+          <Fact label="Item" className="break-all font-mono text-[13px]">
+            {item.id}
+          </Fact>
         </dl>
 
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          {item.dispatchTask && (
-            <Button variant="link" className="px-0 font-bold" onClick={() => onOpenTask(item.dispatchTask!)}>
-              Open its station task
-            </Button>
-          )}
-          {stall && (
-            <span className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="font-bold">Stalled.</span> <span className="text-muted-foreground">{stall}</span>
-              <Button size="sm" variant="outline" className="font-bold" onClick={() => api(`/api/items/${item.id}/redispatch`, "POST").catch((e) => setError((e as Error).message))}>
-                Hand back
-              </Button>
-            </span>
-          )}
-          {error && <p className="basis-full text-sm text-destructive">{error}</p>}
-        </div>
-
-        {waitingGate && <GateCard gate={waitingGate} s={s} names={names} />}
-
-        <section aria-labelledby={`timeline-${item.id}`}>
-          <h4 id={`timeline-${item.id}`} className="mb-1 text-sm font-bold">
-            Timeline
-          </h4>
-          <ol>
-            {item.events.map((e, i) => (
-              <li key={i} className="grid grid-cols-[auto_1fr] gap-x-3 border-t py-2">
-                <span className="mt-1.5 size-2" style={{ background: names.color(e.by) }} aria-hidden />
-                <div className="min-w-0">
-                  <p className="text-sm font-bold">{e.from && e.from !== e.to ? `${placeShort(e.from)} → ${placeShort(e.to)}` : placeShort(e.to)}</p>
-                  <p className="text-xs text-muted-foreground">
-                    {names.who(e.by)}, {timeAgo(e.at)}
-                  </p>
-                  {e.note && <p className="mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{e.note}</p>}
-                </div>
-              </li>
-            ))}
-          </ol>
-        </section>
-
         <section aria-labelledby={`decisions-${item.id}`}>
-          <h4 id={`decisions-${item.id}`} className="text-sm font-bold">
-            Choices the factory settled
-          </h4>
+          <h3 id={`decisions-${item.id}`} className="eyebrow mb-2 text-gold">
+            Settled without you
+          </h3>
           {item.decisions.length ? (
-            <ol className="mt-1">
+            <ol>
               {item.decisions.map((d) => (
                 <DecisionRow key={d.id} item={item} d={d} names={names} />
               ))}
             </ol>
           ) : (
-            <p className="text-sm text-muted-foreground">None logged yet. Stations log reversible choices here, with the alternative and why, so you can overrule one.</p>
+            <p className="border-t pt-3 text-sm leading-relaxed text-muted-foreground">
+              None logged yet. Stations log reversible choices here, with the alternative and why, so you can overrule one.
+            </p>
           )}
         </section>
 
         <section aria-labelledby={`review-${item.id}`}>
-          <h4 id={`review-${item.id}`} className="mb-1 text-sm font-bold">
-            Review page
-          </h4>
+          <h3 id={`review-${item.id}`} className="eyebrow mb-2 text-gold">
+            Review page · The bar
+          </h3>
           {item.review ? (
-            <pre className="whitespace-pre-wrap break-words bg-muted p-3 font-mono text-xs">{item.review}</pre>
+            <pre className="whitespace-pre-wrap break-words border-t pt-3 font-mono text-xs leading-relaxed">{item.review}</pre>
           ) : (
-            <p className="text-sm text-muted-foreground">Check writes it before Ship: what changed and why, the choices, what each check found, what wasn't run.</p>
+            <p className="border-t pt-3 text-sm leading-relaxed text-muted-foreground">Check writes it before Ship: what changed and why, the choices, what each check found, what wasn't run.</p>
           )}
+        </section>
+
+        <section aria-labelledby={`timeline-${item.id}`}>
+          <h3 id={`timeline-${item.id}`} className="eyebrow mb-2 text-gold">
+            Flight path
+          </h3>
+          <ol>
+            {item.events
+              .map((e, i) => ({ e, i }))
+              .reverse()
+              .map(({ e, i }) => (
+                <li key={i} className="grid gap-1 border-t py-3">
+                  <p className="flex flex-wrap items-center gap-x-2 font-mono text-xs text-muted-foreground">
+                    <span className="size-2 shrink-0" style={{ background: names.color(e.by) }} aria-hidden />
+                    <span className="text-foreground">{e.from && e.from !== e.to ? `${placeShort(e.from)} → ${placeShort(e.to)}` : placeShort(e.to)}</span>· {names.who(e.by)} · {timeAgo(e.at)}
+                  </p>
+                  {e.note && <p className="whitespace-pre-wrap text-[15px] leading-relaxed [overflow-wrap:anywhere]">{e.note}</p>}
+                </li>
+              ))}
+          </ol>
         </section>
 
         {gates.length > 0 && (
           <section aria-labelledby={`gates-${item.id}`}>
-            <h4 id={`gates-${item.id}`} className="mb-1 text-sm font-bold">
+            <h3 id={`gates-${item.id}`} className="eyebrow mb-2 text-gold">
               Gates
-            </h4>
+            </h3>
             <ol>
               {gates.map((g) => (
-                <li key={g.id} className="grid gap-1 border-t py-2">
+                <li key={g.id} className="grid gap-1.5 border-t py-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <GateSign gate={g} />
-                    <span className={cn("text-xs", g.status === "open" ? "font-bold text-destructive" : "text-muted-foreground")}>
+                    <span className={cn("font-mono text-xs", g.status === "open" ? "font-bold text-destructive" : "text-muted-foreground")}>
                       {GATE_STATUS[g.status]} {timeAgo(g.decidedAt ?? g.createdAt)}
                     </span>
                     {g.taskId && (
-                      <Button variant="link" size="xs" className="ml-auto px-0" onClick={() => onOpenTask(g.taskId!)}>
+                      <button type="button" className={cn("ml-auto min-h-8 text-sm", LINK)} onClick={() => onOpenTask(g.taskId!)}>
                         Task
-                      </Button>
+                      </button>
                     )}
                   </div>
-                  <p className="text-sm [overflow-wrap:anywhere]">{g.title}</p>
-                  {g.note && <p className="whitespace-pre-wrap text-xs text-muted-foreground [overflow-wrap:anywhere]">{g.note}</p>}
+                  <p className="text-[15px] [overflow-wrap:anywhere]">{g.title}</p>
+                  {g.note && <p className="whitespace-pre-wrap text-sm text-muted-foreground [overflow-wrap:anywhere]">{g.note}</p>}
                 </li>
               ))}
             </ol>
@@ -1389,7 +1778,7 @@ export function ItemDrawer({ s, names, itemId, onClose, onOpenTask }: { s: LiveS
   const item = itemId ? s.items.find((i) => i.id === itemId) : undefined;
   return (
     <Sheet open={!!item} onOpenChange={(v) => !v && onClose()}>
-      <SheetContent className="w-full gap-0 overflow-y-auto p-0 sm:max-w-lg">{item && <ItemDetail key={item.id} item={item} s={s} names={names} onOpenTask={onOpenTask} />}</SheetContent>
+      <SheetContent className="w-full gap-0 overflow-y-auto p-0 sm:max-w-xl">{item && <ItemDetail key={item.id} item={item} s={s} names={names} onOpenTask={onOpenTask} />}</SheetContent>
     </Sheet>
   );
 }

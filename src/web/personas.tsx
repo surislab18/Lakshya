@@ -32,6 +32,8 @@ const BLANK: Persona = {
   skills: [],
 };
 
+const FIELD = "min-h-11 border-gold-dim bg-card text-base";
+
 const PERMISSIONS = [
   { id: "default", label: "Ask before edits and commands" },
   { id: "acceptEdits", label: "Edit files, ask for commands" },
@@ -41,17 +43,17 @@ const PERMISSIONS = [
 function Field({ label, hint, className, children }: { label: string; hint?: string; className?: string; children: React.ReactNode }) {
   return (
     <div className={cn("grid min-w-0 content-start gap-1.5", className)}>
-      <Label className="text-xs font-bold">{label}</Label>
+      <Label className="eyebrow text-muted-foreground">{label}</Label>
       {children}
-      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
+      {hint && <p className="text-sm text-muted-foreground">{hint}</p>}
     </div>
   );
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <section className="grid gap-4 border-t border-foreground pt-2">
-      <h3 className="text-sm font-bold">{title}</h3>
+    <section className="grid gap-4 border-t border-border pt-3">
+      <h3 className="eyebrow text-gold">{title}</h3>
       {children}
     </section>
   );
@@ -109,27 +111,33 @@ export function PersonaEditor({ s, team }: { s: LiveState; team: string }) {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <nav className="flex shrink-0 gap-1 overflow-x-auto border-b border-foreground px-6 pb-3" aria-label="Personas">
-        {s.personas.map((p) => (
-          <button
-            key={p.id}
-            aria-current={!isNew && p.id === selectedId}
-            onClick={() => {
-              setIsNew(false);
-              setSelectedId(p.id);
-              setStatus(null);
-            }}
-            className={cn("flex shrink-0 items-center gap-2 px-2.5 py-1.5 text-sm font-bold hover:bg-muted", !isNew && p.id === selectedId && "bg-foreground text-background hover:bg-foreground")}
-          >
-            <span className="size-2.5" style={{ background: p.color }} aria-hidden />
-            {p.name}
-          </button>
-        ))}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col min-[760px]:flex-row">
+      <nav className="flex shrink-0 flex-col max-h-44 overflow-y-auto border-b border-border min-[760px]:max-h-none min-[760px]:w-64 min-[760px]:border-b-0 min-[760px]:border-r" aria-label="Personas">
+        {s.personas.map((p) => {
+          const on = !isNew && p.id === selectedId;
+          return (
+            <button
+              key={p.id}
+              type="button"
+              aria-current={on ? "true" : undefined}
+              onClick={() => {
+                setIsNew(false);
+                setSelectedId(p.id);
+                setStatus(null);
+              }}
+              className={cn(
+                "flex min-h-14 shrink-0 items-center gap-3 border-l-2 border-t border-l-transparent border-t-border px-4 py-2 text-left hover:bg-card",
+                on && "border-l-gold bg-card",
+              )}
+            >
+              <span className="w-10 shrink-0 font-mono text-xs font-bold text-gold">{shortOf(p) || "?"}</span>
+              <span className="display min-w-0 flex-1 truncate text-[23px] leading-none">{p.name}</span>
+            </button>
+          );
+        })}
         <Button
           variant="outline"
-          size="sm"
-          className="shrink-0 border-foreground"
+          className="m-4 min-h-11 shrink-0 self-start border-foreground bg-transparent text-foreground"
           onClick={() => {
             setIsNew(true);
             setDraft({ ...structuredClone(BLANK), teamId: team });
@@ -142,63 +150,64 @@ export function PersonaEditor({ s, team }: { s: LiveState; team: string }) {
 
       {draft ? (
         <form
-          className="min-h-0 flex-1 overflow-y-auto px-6 pb-16"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 pb-16 sm:px-6"
           onSubmit={(e) => {
             e.preventDefault();
             save();
           }}
         >
-          <div className="sticky top-0 z-10 flex items-center gap-3 bg-background py-4">
-            <span className="grid size-9 shrink-0 place-items-center text-xs font-bold text-white" style={{ background: draft.color }} aria-hidden>
+          <div className="sticky top-0 z-10 flex flex-wrap items-center gap-x-3 gap-y-2 bg-background py-4">
+            <span className="grid size-9 shrink-0 place-items-center font-mono text-xs font-bold text-white" style={{ background: draft.color }} aria-hidden>
               {shortOf(draft) || "?"}
             </span>
-            <h2 className="flex-1 truncate text-2xl font-bold tracking-tight">{draft.name || "New persona"}</h2>
+            <h2 className="display min-w-0 flex-1 basis-40 truncate text-[clamp(28px,3vw,40px)]">{draft.name || "New persona"}</h2>
             {!isNew && (
-              <Button type="button" variant="ghost" onClick={remove}>
+              <Button type="button" variant="ghost" className="min-h-11 px-1 text-muted-foreground underline underline-offset-4 hover:bg-transparent hover:text-foreground" onClick={remove}>
                 Delete
               </Button>
             )}
-            <Button type="submit" disabled={!dirty}>
+            <Button type="submit" className="min-h-11 px-6 font-semibold" disabled={!dirty}>
               {isNew ? "Create persona" : "Save changes"}
             </Button>
           </div>
-          {status && <p className={cn("mb-2 text-sm", status.ok ? "font-bold" : "text-destructive")}>{status.text}</p>}
+          {status && <p className={cn("mb-2 text-sm", status.ok ? "text-gold" : "text-destructive")}>{status.text}</p>}
 
           <div className="grid gap-8">
             <Section title="Identity">
               <div className="grid gap-4 sm:grid-cols-[1fr_1fr_90px_90px]">
                 <Field label="Name">
-                  <Input required value={draft.name} onChange={(e) => set("name", e.target.value)} />
+                  <Input required className={FIELD} value={draft.name} onChange={(e) => set("name", e.target.value)} />
                 </Field>
                 <Field label="Id" hint="Agents address this persona by id.">
                   <Input
                     required
+                    className={FIELD}
                     disabled={!isNew}
                     pattern="[a-z0-9][a-z0-9\-]{1,40}"
                     value={draft.id}
                     onChange={(e) => set("id", e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, "-"))}
                   />
                 </Field>
-                <Field label="Code" hint="Sidebar label">
-                  <Input maxLength={3} value={draft.short ?? ""} onChange={(e) => set("short", e.target.value)} />
+                <Field label="Code" hint="Short label">
+                  <Input className={FIELD} maxLength={3} value={draft.short ?? ""} onChange={(e) => set("short", e.target.value)} />
                 </Field>
                 <Field label="Color">
-                  <input type="color" className="h-9 w-full cursor-pointer border border-input bg-transparent p-0.5" value={draft.color} onChange={(e) => set("color", e.target.value)} />
+                  <input type="color" className="h-11 w-full cursor-pointer border border-gold-dim bg-card p-0.5" value={draft.color} onChange={(e) => set("color", e.target.value)} />
                 </Field>
               </div>
               <Field label="Title">
-                <Input value={draft.title} onChange={(e) => set("title", e.target.value)} />
+                <Input className={FIELD} value={draft.title} onChange={(e) => set("title", e.target.value)} />
               </Field>
               <Field label="Description" hint="Teammates read this when deciding who to ask. It is also the A2A agent card description.">
-                <Input value={draft.description} onChange={(e) => set("description", e.target.value)} />
+                <Input className={FIELD} value={draft.description} onChange={(e) => set("description", e.target.value)} />
               </Field>
             </Section>
 
             <Section title="Coding agent">
-              <div className="grid gap-4 sm:grid-cols-[1fr_1fr_1.5fr_100px]">
+              <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Runtime">
                   <Select value={draft.runtime} onValueChange={(v) => set("runtime", v as Persona["runtime"])}>
-                    <SelectTrigger className="w-full min-w-0 [&>span]:truncate">
+                    <SelectTrigger className={cn(FIELD, "w-full min-w-0 [&>span]:truncate")}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -212,11 +221,11 @@ export function PersonaEditor({ s, team }: { s: LiveState; team: string }) {
                   </Select>
                 </Field>
                 <Field label="Model">
-                  <Input placeholder="CLI default" value={draft.model} onChange={(e) => set("model", e.target.value)} />
+                  <Input className={FIELD} placeholder="CLI default" value={draft.model} onChange={(e) => set("model", e.target.value)} />
                 </Field>
                 <Field label="Permissions">
                   <Select value={draft.permissionMode} onValueChange={(v) => set("permissionMode", v as Persona["permissionMode"])}>
-                    <SelectTrigger className="w-full min-w-0 [&>span]:truncate">
+                    <SelectTrigger className={cn(FIELD, "w-full min-w-0 [&>span]:truncate")}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -229,23 +238,23 @@ export function PersonaEditor({ s, team }: { s: LiveState; team: string }) {
                   </Select>
                 </Field>
                 <Field label="Max sessions">
-                  <Input type="number" min={1} max={10} value={draft.maxInstances} onChange={(e) => set("maxInstances", Math.max(1, Number(e.target.value)))} />
+                  <Input className={FIELD} type="number" min={1} max={10} value={draft.maxInstances} onChange={(e) => set("maxInstances", Math.max(1, Number(e.target.value)))} />
                 </Field>
               </div>
               <Field
                 label="Extra arguments"
                 hint={`Added to the ${s.runtimes.find((r) => r.id === draft.runtime)?.name ?? "CLI"} command line for this persona's sessions, e.g. --verbose. Quote values with spaces. Applies to sessions started from now on.`}
               >
-                <Input className="font-mono text-xs" placeholder="None" value={draft.args ?? ""} onChange={(e) => set("args", e.target.value)} />
+                <Input className={cn(FIELD, "font-mono text-sm")} placeholder="None" value={draft.args ?? ""} onChange={(e) => set("args", e.target.value)} />
               </Field>
             </Section>
 
             <Section title="Role">
               <Field label="Instructions" hint="Added to the agent's system prompt, together with the team list and the A2A protocol.">
-                <Textarea rows={10} className="font-mono text-xs leading-relaxed" value={draft.instructions} onChange={(e) => set("instructions", e.target.value)} />
+                <Textarea rows={10} className="border-gold-dim bg-card font-mono text-sm leading-relaxed" value={draft.instructions} onChange={(e) => set("instructions", e.target.value)} />
               </Field>
               <Field label="Rules, one per line">
-                <Textarea rows={4} value={draft.rules.join("\n")} onChange={(e) => set("rules", e.target.value.split("\n"))} />
+                <Textarea rows={4} className="border-gold-dim bg-card text-base" value={draft.rules.join("\n")} onChange={(e) => set("rules", e.target.value.split("\n"))} />
               </Field>
             </Section>
 
@@ -265,7 +274,7 @@ export function PersonaEditor({ s, team }: { s: LiveState; team: string }) {
                 ))}
               </div>
               <div className="grid gap-2">
-                <p className="text-xs font-bold">Can open tasks with</p>
+                <p className="eyebrow text-muted-foreground">Can open tasks with</p>
                 <div className="flex flex-wrap gap-x-6 gap-y-3">
                   <label className="flex items-center gap-2 text-sm">
                     <Checkbox checked={everyone} onCheckedChange={(v) => set("canTalkTo", v === true ? ["*"] : [])} />
@@ -278,17 +287,17 @@ export function PersonaEditor({ s, team }: { s: LiveState; team: string }) {
                     </label>
                   ))}
                 </div>
-                <p className="text-xs text-muted-foreground">Anyone can always reply on a task they were given, and message you.</p>
+                <p className="text-sm text-muted-foreground">Anyone can always reply on a task they were given, and message you.</p>
               </div>
             </Section>
 
-            <Button type="button" variant="link" className="justify-self-start px-0 text-muted-foreground" onClick={reset}>
+            <Button type="button" variant="link" className="min-h-11 justify-self-start px-0 text-muted-foreground underline" onClick={reset}>
               Restore the default personas
             </Button>
           </div>
         </form>
       ) : (
-        <p className="p-6 text-muted-foreground">Pick a persona to edit.</p>
+        <p className="display p-6 text-2xl italic text-muted-foreground">Pick a persona to edit.</p>
       )}
     </div>
   );
